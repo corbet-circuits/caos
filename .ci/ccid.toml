@@ -5,9 +5,26 @@ project = "sporewright"
 [checks.rust]
 kind = "commands"
 commands = [["cargo", "fmt", "--all", "--check"], ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], ["cargo", "test", "--workspace"]]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 [checks.typescript]
 kind = "commands"
 commands = [["bash", "-euc", "cd packages/sporewright; bun install --frozen-lockfile; bunx tsc --noEmit; bun test"]]
+cache_tools = [["bun", "--version"]]
+cache_env = ["BUN_INSTALL"]
+[checks.router]
+kind = "commands"
+commands = [["bash", "-euc", "cd packages/router; bun install --frozen-lockfile; bunx tsc --noEmit; bun test"]]
+cache_tools = [["bun", "--version"]]
+cache_env = ["BUN_INSTALL"]
 [checks.fmt]
 kind = "cargo"
 actions = ["fmt"]
+
+[render]
+tool_revision = "81ebac8e86e20bc93b69d5e912bbcb0c0d036d58"
+
+[jobs.verify]
+scheduler = "crow"
+checks = ["rust", "typescript", "router"]
+workflow = "repository-jobs"
+command = ["bash", ".ci/run-cached.sh"]
