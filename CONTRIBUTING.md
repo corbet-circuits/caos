@@ -80,7 +80,7 @@ the bytes, is the contract.
 This invariant is **guarded by the shared golden-vector corpus** under
 `tests/{field-vectors,vectors,gate-vectors,budget-vectors,config-vectors,corroborate-vectors,norm-vectors}/*.json`:
 the *same* JSON files are loaded and asserted by **both** cores
-(`crates/sporewright/tests/*_vectors.rs` and `packages/sporewright/src/*-vectors.test.ts`),
+(`crates/sporewright/tests/it/*_vectors.rs` and `packages/sporewright/src/*-vectors.test.ts`),
 so a routing decision that changes on one core breaks the build on both. Those shared
 vectors are the real cross-core guard.
 
