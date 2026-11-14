@@ -28,4 +28,3 @@ runs_on = "linux"
 checks = ["rust", "typescript", "router"]
 workflow = "ci"
 command = ["bash", ".ci/run-cached.sh"]
-events = ["manual"]
