@@ -1,7 +1,7 @@
 {
-  "name": "sporewright",
+  "name": "@corbet-libre/sporewright",
   "version": "0.3.0",
-  "private": true,
+  "publishConfig": { "registry": "https://git.corbet.ch/api/packages/corbet-libre/npm/", "access": "public" },
   "license": "LGPL-3.0-only WITH LGPL-3.0-linking-exception",
   "description": "Sparse addressed residual fields for resilient pull-based routing, hierarchical Gaussian learning, and budgeted curiosity; decision-equivalent with the Rust core.",
   "author": "Julian Corbet",

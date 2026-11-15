@@ -1,7 +1,7 @@
 {
-  "name": "router",
+  "name": "@corbet-libre/router",
   "version": "0.3.0",
-  "private": true,
+  "publishConfig": { "registry": "https://git.corbet.ch/api/packages/corbet-libre/npm/", "access": "public" },
   "license": "LGPL-3.0-only WITH LGPL-3.0-linking-exception",
   "description": "Provider-fallback LLM execution and addressed residual-field routing. Vercel AI SDK adapter, provider catalog, error classification, and KeyStore interface.",
   "author": "Julian Corbet",
@@ -15,7 +15,7 @@
   "files": ["src", "README.md", "LICENSE", "NOTICE"],
   "scripts": { "test": "bun test", "check": "tsc --noEmit" },
   "dependencies": {
-    "sporewright": "file:../sporewright",
+    "sporewright": "npm:@corbet-libre/sporewright@0.3.0",
     "ai": "^6.0.110",
     "@ai-sdk/anthropic": "^3.0.53",
     "@ai-sdk/cerebras": "^2.0.37",
