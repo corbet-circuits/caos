@@ -439,6 +439,7 @@ struct EntryRef<'a> {
 const LARGE_NODE: usize = 32;
 
 #[derive(Clone, Debug)]
+#[allow(clippy::box_collection)] // boxed on purpose: keeps Node at 32 bytes
 enum Store {
     Small(Vec<Entry>),
     Large(Box<BTreeMap<Seg, Vec<DimCell>>>),
@@ -1201,7 +1202,7 @@ impl AddressedField {
                     let sums = &mut group.as_mut().expect("group opened").1;
                     let sum = sums
                         .entry((option.clone(), dimension.clone()))
-                        .or_insert_with(Natural::default);
+                        .or_default();
                     *sum = sum.add(next);
                 });
             }
@@ -1786,7 +1787,7 @@ impl AddressedField {
             .iter()
             .flat_map(|(path, node)| {
                 node.iter()
-                    .filter(|entry| is_explicit(&entry.cell))
+                    .filter(|entry| is_explicit(entry.cell))
                     .map(move |entry| JsonFieldCell {
                         address: self.address_for_path(path),
                         option: entry.option.to_string(),
@@ -1902,14 +1903,14 @@ impl AddressedField {
                 let field = self.0;
                 serializer.collect_seq(field.nodes.iter().flat_map(|(path, node)| {
                     node.iter()
-                        .filter(|entry| is_explicit(&entry.cell))
+                        .filter(|entry| is_explicit(entry.cell))
                         .map(move |entry| CellRef {
                             address: AddressRef {
                                 layers: &field.layers,
                                 path,
                             },
-                            option: &entry.option,
-                            dimension: &entry.dimension,
+                            option: entry.option,
+                            dimension: entry.dimension,
                             prior: entry.cell.prior,
                             weight: entry.cell.weight,
                             gate: entry.cell.gate,
