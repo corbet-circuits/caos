@@ -418,19 +418,275 @@ struct Entry {
     cell: Cell,
 }
 
-/// All cells at one address path, sorted by (option, dimension). A path holds a
-/// handful of cells, so a tightly sized sorted vector beats a nested map.
-type Node = Vec<Entry>;
-
-fn find(node: &[Entry], option: &str, dimension: &str) -> Result<usize, usize> {
-    node.binary_search_by(|entry| (&*entry.option, &*entry.dimension).cmp(&(option, dimension)))
+/// A cell under an option key inside a large node.
+#[derive(Clone, Debug, PartialEq)]
+struct DimCell {
+    dimension: Seg,
+    cell: Cell,
 }
 
-/// The contiguous run of entries for one option.
-fn option_run<'a>(node: &'a [Entry], option: &str) -> &'a [Entry] {
-    let low = node.partition_point(|entry| &*entry.option < option);
-    let high = low + node[low..].partition_point(|entry| &*entry.option == option);
-    &node[low..high]
+/// A borrowed (option, dimension, cell) triple.
+#[derive(Clone, Copy)]
+struct EntryRef<'a> {
+    option: &'a Seg,
+    dimension: &'a Seg,
+    cell: &'a Cell,
+}
+
+/// Nodes with more cells than this switch from one sorted vector (compact, a
+/// handful of cells per path) to a map by option, so that a path holding
+/// thousands of options keeps O(log n) inserts instead of O(n) vector shifts.
+const LARGE_NODE: usize = 32;
+
+#[derive(Clone, Debug)]
+enum Store {
+    Small(Vec<Entry>),
+    Large(Box<BTreeMap<Seg, Vec<DimCell>>>),
+}
+
+/// All cells at one address path, ordered by (option, dimension).
+#[derive(Clone, Debug)]
+struct Node {
+    /// Number of cells with `Cell::indexed` set (the old `path_index` bucket).
+    indexed: u32,
+    store: Store,
+}
+
+impl Default for Node {
+    fn default() -> Self {
+        Self {
+            indexed: 0,
+            store: Store::Small(Vec::new()),
+        }
+    }
+}
+
+impl PartialEq for Node {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self.iter().zip(other.iter()).all(|(left, right)| {
+                left.option == right.option
+                    && left.dimension == right.dimension
+                    && left.cell == right.cell
+            })
+    }
+}
+
+enum Iter<'a> {
+    Small(std::slice::Iter<'a, Entry>),
+    Large {
+        outer: std::collections::btree_map::Iter<'a, Seg, Vec<DimCell>>,
+        current: Option<(&'a Seg, std::slice::Iter<'a, DimCell>)>,
+    },
+    One(&'a Seg, std::slice::Iter<'a, DimCell>),
+}
+
+impl<'a> Iterator for Iter<'a> {
+    type Item = EntryRef<'a>;
+
+    fn next(&mut self) -> Option<EntryRef<'a>> {
+        match self {
+            Iter::Small(entries) => entries.next().map(|entry| EntryRef {
+                option: &entry.option,
+                dimension: &entry.dimension,
+                cell: &entry.cell,
+            }),
+            Iter::One(option, cells) => cells.next().map(|cell| EntryRef {
+                option,
+                dimension: &cell.dimension,
+                cell: &cell.cell,
+            }),
+            Iter::Large { outer, current } => loop {
+                if let Some((option, cells)) = current {
+                    if let Some(cell) = cells.next() {
+                        return Some(EntryRef {
+                            option,
+                            dimension: &cell.dimension,
+                            cell: &cell.cell,
+                        });
+                    }
+                }
+                let (option, cells) = outer.next()?;
+                *current = Some((option, cells.iter()));
+            },
+        }
+    }
+}
+
+fn find_small(entries: &[Entry], option: &str, dimension: &str) -> Result<usize, usize> {
+    entries.binary_search_by(|entry| (&*entry.option, &*entry.dimension).cmp(&(option, dimension)))
+}
+
+fn find_dim(cells: &[DimCell], dimension: &str) -> Result<usize, usize> {
+    cells.binary_search_by(|cell| (*cell.dimension).cmp(dimension))
+}
+
+impl Node {
+    fn len(&self) -> usize {
+        match &self.store {
+            Store::Small(entries) => entries.len(),
+            Store::Large(map) => map.values().map(Vec::len).sum(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match &self.store {
+            Store::Small(entries) => entries.is_empty(),
+            Store::Large(map) => map.is_empty(),
+        }
+    }
+
+    fn has_indexed(&self) -> bool {
+        self.indexed > 0
+    }
+
+    fn iter(&self) -> Iter<'_> {
+        match &self.store {
+            Store::Small(entries) => Iter::Small(entries.iter()),
+            Store::Large(map) => Iter::Large {
+                outer: map.iter(),
+                current: None,
+            },
+        }
+    }
+
+    /// The entries of one option, in dimension order.
+    fn run<'a>(&'a self, option: &str) -> Iter<'a> {
+        match &self.store {
+            Store::Small(entries) => {
+                let low = entries.partition_point(|entry| &*entry.option < option);
+                let high =
+                    low + entries[low..].partition_point(|entry| &*entry.option == option);
+                Iter::Small(entries[low..high].iter())
+            }
+            Store::Large(map) => match map.get_key_value(option) {
+                Some((key, cells)) => Iter::One(key, cells.iter()),
+                None => Iter::Small([].iter()),
+            },
+        }
+    }
+
+    fn get(&self, option: &str, dimension: &str) -> Option<&Cell> {
+        match &self.store {
+            Store::Small(entries) => find_small(entries, option, dimension)
+                .ok()
+                .map(|at| &entries[at].cell),
+            Store::Large(map) => {
+                let cells = map.get(option)?;
+                find_dim(cells, dimension).ok().map(|at| &cells[at].cell)
+            }
+        }
+    }
+
+    fn get_mut(&mut self, option: &str, dimension: &str) -> Option<&mut Cell> {
+        match &mut self.store {
+            Store::Small(entries) => find_small(entries, option, dimension)
+                .ok()
+                .map(move |at| &mut entries[at].cell),
+            Store::Large(map) => {
+                let cells = map.get_mut(option)?;
+                find_dim(cells, dimension)
+                    .ok()
+                    .map(move |at| &mut cells[at].cell)
+            }
+        }
+    }
+
+    /// Make sure a (default) cell exists for the coordinate.
+    fn ensure(&mut self, option: &Seg, dimension: &Seg) {
+        match &mut self.store {
+            Store::Small(entries) => {
+                if let Err(at) = find_small(entries, option, dimension) {
+                    // At most LARGE_NODE entries: exact growth wastes no slack and
+                    // the reallocation copy stays tiny.
+                    entries.reserve_exact(1);
+                    entries.insert(
+                        at,
+                        Entry {
+                            option: option.clone(),
+                            dimension: dimension.clone(),
+                            cell: Cell::default(),
+                        },
+                    );
+                    if entries.len() > LARGE_NODE {
+                        let mut map: BTreeMap<Seg, Vec<DimCell>> = BTreeMap::new();
+                        for entry in std::mem::take(entries) {
+                            map.entry(entry.option).or_default().push(DimCell {
+                                dimension: entry.dimension,
+                                cell: entry.cell,
+                            });
+                        }
+                        self.store = Store::Large(Box::new(map));
+                    }
+                }
+            }
+            Store::Large(map) => {
+                let cells = map.entry(option.clone()).or_default();
+                if let Err(at) = find_dim(cells, dimension) {
+                    cells.insert(
+                        at,
+                        DimCell {
+                            dimension: dimension.clone(),
+                            cell: Cell::default(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn mark_indexed(&mut self, option: &str, dimension: &str) {
+        let newly = match self.get_mut(option, dimension) {
+            Some(cell) if !cell.indexed => {
+                cell.indexed = true;
+                true
+            }
+            _ => false,
+        };
+        if newly {
+            self.indexed += 1;
+        }
+    }
+
+    fn remove(&mut self, option: &str, dimension: &str) {
+        let removed = match &mut self.store {
+            Store::Small(entries) => find_small(entries, option, dimension)
+                .ok()
+                .map(|at| entries.remove(at).cell),
+            Store::Large(map) => {
+                let Some(cells) = map.get_mut(option) else {
+                    return;
+                };
+                let removed = find_dim(cells, dimension)
+                    .ok()
+                    .map(|at| cells.remove(at).cell);
+                if cells.is_empty() {
+                    map.remove(option);
+                }
+                removed
+            }
+        };
+        if removed.is_some_and(|cell| cell.indexed) {
+            self.indexed -= 1;
+        }
+    }
+
+    fn for_each_mut(&mut self, mut f: impl FnMut(&Seg, &Seg, &mut Cell)) {
+        match &mut self.store {
+            Store::Small(entries) => {
+                for entry in entries {
+                    f(&entry.option, &entry.dimension, &mut entry.cell);
+                }
+            }
+            Store::Large(map) => {
+                for (option, cells) in map.iter_mut() {
+                    for cell in cells {
+                        f(option, &cell.dimension, &mut cell.cell);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn is_explicit(cell: &Cell) -> bool {
@@ -652,15 +908,11 @@ impl AddressedField {
     }
 
     fn cell(&self, path: &[Seg], option: &str, dimension: &str) -> Option<&Cell> {
-        let node = self.nodes.get(path)?;
-        find(node, option, dimension).ok().map(|at| &node[at].cell)
+        self.nodes.get(path)?.get(option, dimension)
     }
 
     fn cell_mut(&mut self, path: &[Seg], option: &str, dimension: &str) -> Option<&mut Cell> {
-        let node = self.nodes.get_mut(path)?;
-        find(node, option, dimension)
-            .ok()
-            .map(move |at| &mut node[at].cell)
+        self.nodes.get_mut(path)?.get_mut(option, dimension)
     }
 
     fn process_variance(&self, dimension: &str, depth: usize) -> f64 {
@@ -773,26 +1025,18 @@ impl AddressedField {
                     .iter()
                     .map(|segment| self.interner.intern(segment))
                     .collect();
-                self.nodes.insert(key, Vec::new());
+                self.nodes.insert(key, Node::default());
             }
-            let node = self.nodes.get_mut(prefix).expect("node just ensured");
-            if let Err(at) = find(node, &option, &dimension) {
-                node.reserve_exact(1);
-                node.insert(
-                    at,
-                    Entry {
-                        option: option.clone(),
-                        dimension: dimension.clone(),
-                        cell: Cell::default(),
-                    },
-                );
-            }
+            self.nodes
+                .get_mut(prefix)
+                .expect("node just ensured")
+                .ensure(&option, &dimension);
         }
     }
 
     fn index_coordinate(&mut self, path: &[Seg], option: &str, dimension: &str) {
-        if let Some(cell) = self.cell_mut(path, option, dimension) {
-            cell.indexed = true;
+        if let Some(node) = self.nodes.get_mut(path) {
+            node.mark_indexed(option, dimension);
         }
     }
 
@@ -834,10 +1078,10 @@ impl AddressedField {
 
     fn rebuild_messages(&mut self) {
         for node in self.nodes.values_mut() {
-            for entry in node {
-                entry.cell.child_messages = Natural::default();
-                entry.cell.message_to_parent = Natural::default();
-            }
+            node.for_each_mut(|_, _, cell| {
+                cell.child_messages = Natural::default();
+                cell.message_to_parent = Natural::default();
+            });
         }
         let max_len = self.nodes.keys().map(|key| key.len()).max().unwrap_or(0);
         // Deepest layer first; within a layer in path order, so each parent sums
@@ -848,11 +1092,11 @@ impl AddressedField {
             let mut pending: Vec<ChildSums> = Vec::new();
             let mut group: Option<ChildSums> = None;
             for (path, node) in self.nodes.iter_mut().filter(|(path, _)| path.len() == len) {
-                for entry in node.iter_mut() {
-                    let next = message_of(&entry.cell, len, &entry.dimension, defaults, per_dimension);
-                    entry.cell.message_to_parent = next;
+                node.for_each_mut(|option, dimension, cell| {
+                    let next = message_of(cell, len, dimension, defaults, per_dimension);
+                    cell.message_to_parent = next;
                     if len == 0 {
-                        continue;
+                        return;
                     }
                     let parent = &path[..len - 1];
                     if !group.as_ref().is_some_and(|(open, _)| open.as_slice() == parent) {
@@ -865,10 +1109,10 @@ impl AddressedField {
                     // each sum adds in the same order as a sorted-key sweep.
                     let sums = &mut group.as_mut().expect("group opened").1;
                     let sum = sums
-                        .entry((entry.option.clone(), entry.dimension.clone()))
+                        .entry((option.clone(), dimension.clone()))
                         .or_insert_with(Natural::default);
                     *sum = sum.add(next);
-                }
+                });
             }
             pending.extend(group);
             for (parent, sums) in pending {
@@ -1025,9 +1269,9 @@ impl AddressedField {
             if !indexed_path.starts_with(path) {
                 break;
             }
-            if let Ok(at) = find(node, option, dimension) {
+            if let Some(cell) = node.get(option, dimension) {
                 observations = observations
-                    .saturating_add(node[at].cell.evidence.observations)
+                    .saturating_add(cell.evidence.observations)
                     .min(MAX_SAFE_OBSERVATIONS);
                 compacted.push(indexed_path.clone());
             }
@@ -1054,9 +1298,7 @@ impl AddressedField {
                 .nodes
                 .get_mut(&**indexed_path)
                 .expect("compacted node exists");
-            if let Ok(at) = find(node, option, dimension) {
-                node.remove(at);
-            }
+            node.remove(option, dimension);
             if node.is_empty() {
                 self.nodes.remove(&**indexed_path);
             }
@@ -1157,7 +1399,7 @@ impl AddressedField {
             };
             for entry in node.iter().filter(|entry| entry.cell.indexed) {
                 work.stored_cells_visited += 1;
-                if &*entry.option != SHARED {
+                if &**entry.option != SHARED {
                     candidates
                         .entry(entry.option.clone())
                         .or_default()
@@ -1181,12 +1423,12 @@ impl AddressedField {
             for (option, target) in candidates.iter_mut() {
                 work.parameter_lookups += 1;
                 let Some(node) = node else { continue };
-                let run = option_run(node, option);
-                if run.is_empty() {
-                    continue;
+                let mut seen = 0;
+                for entry in node.run(option) {
+                    seen += 1;
+                    target.insert(entry.dimension.clone());
                 }
-                work.stored_cells_visited += run.len();
-                target.extend(run.iter().map(|entry| entry.dimension.clone()));
+                work.stored_cells_visited += seen;
             }
         }
     }
@@ -1206,13 +1448,12 @@ impl AddressedField {
             let Some(node) = self.nodes.get(&path[..depth]) else {
                 continue;
             };
-            if !node.iter().any(|entry| entry.cell.indexed) {
+            if !node.has_indexed() {
                 continue;
             }
             for option in options {
                 work.parameter_lookups += 1;
-                let run = option_run(node, option);
-                for entry in run {
+                for entry in node.run(option) {
                     work.parameter_lookups += 1;
                     if !entry.cell.indexed {
                         continue;
@@ -1476,7 +1717,7 @@ impl AddressedField {
         let mut used: HashSet<*const u8> = HashSet::new();
         for (path, node) in &self.nodes {
             used.extend(path.iter().map(|segment| segment.as_ptr()));
-            for entry in node {
+            for entry in node.iter() {
                 used.insert(entry.option.as_ptr());
                 used.insert(entry.dimension.as_ptr());
             }
@@ -1493,7 +1734,7 @@ impl AddressedField {
         let mut used: HashSet<*const u8> = HashSet::new();
         for (path, node) in &self.nodes {
             used.extend(path.iter().map(|segment| segment.as_ptr()));
-            for entry in node {
+            for entry in node.iter() {
                 used.insert(entry.option.as_ptr());
                 used.insert(entry.dimension.as_ptr());
             }
@@ -1510,7 +1751,7 @@ impl AddressedField {
     /// Number of materialized internal parameter nodes, including zero-state
     /// prefixes required by cached message passing.
     pub fn stored_cell_count(&self) -> usize {
-        self.nodes.values().map(Vec::len).sum()
+        self.nodes.values().map(Node::len).sum()
     }
 
     /// Exact compressed Gaussian message this addressed subtree sends upward.
