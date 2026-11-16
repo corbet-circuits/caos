@@ -27,7 +27,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -408,7 +408,7 @@ impl Interner {
 }
 
 /// A parent path with the summed child messages per (option, dimension).
-type ChildSums = (Vec<Seg>, Vec<(Seg, Seg, Natural)>);
+type ChildSums = (Vec<Seg>, HashMap<(Seg, Seg), Natural>);
 
 /// One stored parameter at a path, ordered by (option, dimension).
 #[derive(Clone, Debug, PartialEq)]
@@ -859,25 +859,20 @@ impl AddressedField {
                         if let Some(done) = group.take() {
                             pending.push(done);
                         }
-                        group = Some((parent.to_vec(), Vec::new()));
+                        group = Some((parent.to_vec(), HashMap::new()));
                     }
+                    // Per (option, dimension) the children arrive in path order, so
+                    // each sum adds in the same order as a sorted-key sweep.
                     let sums = &mut group.as_mut().expect("group opened").1;
-                    match sums
-                        .iter_mut()
-                        .find(|(option, dimension, _)| *option == entry.option && *dimension == entry.dimension)
-                    {
-                        Some(sum) => sum.2 = sum.2.add(next),
-                        None => sums.push((
-                            entry.option.clone(),
-                            entry.dimension.clone(),
-                            Natural::default().add(next),
-                        )),
-                    }
+                    let sum = sums
+                        .entry((entry.option.clone(), entry.dimension.clone()))
+                        .or_insert_with(Natural::default);
+                    *sum = sum.add(next);
                 }
             }
             pending.extend(group);
             for (parent, sums) in pending {
-                for (option, dimension, sum) in sums {
+                for ((option, dimension), sum) in sums {
                     if let Some(cell) = self.cell_mut(&parent, &option, &dimension) {
                         cell.child_messages = cell.child_messages.add(sum);
                     }
