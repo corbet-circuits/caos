@@ -47,7 +47,14 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
-const LAYERS: [&str; 6] = ["corpus", "operation", "source", "binding", "task", "environment"];
+const LAYERS: [&str; 6] = [
+    "corpus",
+    "operation",
+    "source",
+    "binding",
+    "task",
+    "environment",
+];
 
 struct Rng(u64);
 impl Rng {
@@ -75,7 +82,10 @@ fn fnv(hash: &mut u64, bytes: &[u8]) {
 fn random_address(rng: &mut Rng, depth: usize, breadth: usize) -> Address {
     let mut a = Address::new();
     for layer in LAYERS.iter().take(depth) {
-        a.insert((*layer).to_owned(), format!("{layer}-{}", rng.below(breadth)));
+        a.insert(
+            (*layer).to_owned(),
+            format!("{layer}-{}", rng.below(breadth)),
+        );
     }
     a
 }
@@ -127,11 +137,21 @@ fn scenario(seed: u64) -> (u64, u64) {
     for _ in 0..60 {
         let depth = rng.below(7);
         let a = random_address(&mut rng, depth, breadth);
-        let policy = DecisionPolicy { temperature: rng.unit() * 2.0 };
+        let policy = DecisionPolicy {
+            temperature: rng.unit() * 2.0,
+        };
         let d = field.decide(&a, policy);
-        fnv(&mut dh, serde_json::to_string(&d.as_ref().ok()).unwrap().as_bytes());
+        fnv(
+            &mut dh,
+            serde_json::to_string(&d.as_ref().ok()).unwrap().as_bytes(),
+        );
         let among = field.decide_among(&a, ["browser", "http", "lean", "ghost"], policy);
-        fnv(&mut dh, serde_json::to_string(&among.as_ref().ok()).unwrap().as_bytes());
+        fnv(
+            &mut dh,
+            serde_json::to_string(&among.as_ref().ok())
+                .unwrap()
+                .as_bytes(),
+        );
         let r = field.resolve(&a, policy);
         fnv(&mut dh, format!("{r:?}").as_bytes());
     }
@@ -157,7 +177,10 @@ fn golden_decisions_and_snapshots_are_bit_identical() {
         return;
     }
     let want = include_str!("fixtures/field_memory_golden.txt");
-    assert_eq!(out, want, "decision or snapshot output drifted from the golden");
+    assert_eq!(
+        out, want,
+        "decision or snapshot output drifted from the golden"
+    );
 }
 
 // ---- heap measurement ------------------------------------------------------
@@ -211,7 +234,8 @@ fn candidate_field(options: usize) -> (AddressedField, Address, Vec<String>) {
     let names: Vec<String> = (0..options).map(|i| format!("class-{i:03}")).collect();
     for (i, name) in names.iter().enumerate() {
         for dim in ["success", "latency"] {
-            w.observe(&a, name, dim, (i % 10) as f64 / 10.0, 0.2).unwrap();
+            w.observe(&a, name, dim, (i % 10) as f64 / 10.0, 0.2)
+                .unwrap();
         }
     }
     (field, a, names)
@@ -244,7 +268,9 @@ fn heap_report() {
     );
     drop(d);
     PEAK.store(base, Relaxed);
-    let d = field.decide_among(&a, &names, DecisionPolicy::default()).unwrap();
+    let d = field
+        .decide_among(&a, &names, DecisionPolicy::default())
+        .unwrap();
     println!(
         "decide_among 200: peak_extra={} retained_extra={}",
         PEAK.load(Relaxed) - base,
@@ -261,7 +287,11 @@ fn heap_report() {
     drop(d);
     PEAK.store(base, Relaxed);
     let r = field.resolve(&a, DecisionPolicy::default()).unwrap();
-    println!("resolve 200: peak_extra={} selected={}", PEAK.load(Relaxed) - base, r.len());
+    println!(
+        "resolve 200: peak_extra={} selected={}",
+        PEAK.load(Relaxed) - base,
+        r.len()
+    );
 }
 
 #[test]
@@ -285,7 +315,12 @@ fn compact_decision_expands_to_the_full_decision_and_snapshots_stay_compatible()
     assert!(compact.expand_option(&other, "class-003").is_err());
     assert!(compact.address(&other).is_err());
     assert_eq!(compact.alternatives().len(), 12);
-    assert_eq!(compact.alternatives()[0].dimensions()[0].contributions().len(), 7);
+    assert_eq!(
+        compact.alternatives()[0].dimensions()[0]
+            .contributions()
+            .len(),
+        7
+    );
 
     // Canonical snapshot reloads to the same bytes; a reordered one with a
     // repeated address key (last value wins, as in a map) loads too.
@@ -303,9 +338,16 @@ fn compact_decision_expands_to_the_full_decision_and_snapshots_stay_compatible()
 fn leak_setup() -> AddressedField {
     let mut f = AddressedField::new(["host", "task"]);
     let mut w = f.root_writer();
-    w.observe(&address([("host", "keep")]), "o", "d", 0.5, 0.2).unwrap();
-    w.observe(&address([("host", "gone"), ("task", "gone-task")]), "o", "d", 0.5, 0.2)
+    w.observe(&address([("host", "keep")]), "o", "d", 0.5, 0.2)
         .unwrap();
+    w.observe(
+        &address([("host", "gone"), ("task", "gone-task")]),
+        "o",
+        "d",
+        0.5,
+        0.2,
+    )
+    .unwrap();
     f
 }
 
@@ -341,7 +383,13 @@ fn compaction_releases_interned_strings() {
     retire(&mut f);
     drop(other);
     f.root_writer()
-        .observe(&address([("host", "h2"), ("task", "t2")]), "o", "d", 0.5, 0.2)
+        .observe(
+            &address([("host", "h2"), ("task", "t2")]),
+            "o",
+            "d",
+            0.5,
+            0.2,
+        )
         .unwrap();
     f.root_writer()
         .compact_subtree(&address([("host", "h2")]), "o", "d")
@@ -360,5 +408,9 @@ fn compaction_releases_interned_strings() {
             .unwrap();
     }
     assert_eq!(f.interner_stats().1, 0);
-    assert!(f.interner_stats().0 <= 8, "interned: {}", f.interner_stats().0);
+    assert!(
+        f.interner_stats().0 <= 8,
+        "interned: {}",
+        f.interner_stats().0
+    );
 }

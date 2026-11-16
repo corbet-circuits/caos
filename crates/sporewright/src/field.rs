@@ -556,8 +556,7 @@ impl Node {
         match &self.store {
             Store::Small(entries) => {
                 let low = entries.partition_point(|entry| &*entry.option < option);
-                let high =
-                    low + entries[low..].partition_point(|entry| &*entry.option == option);
+                let high = low + entries[low..].partition_point(|entry| &*entry.option == option);
                 Iter::Small(entries[low..high].iter())
             }
             Store::Large(map) => match map.get_key_value(option) {
@@ -872,7 +871,11 @@ impl CompactDecision {
 
 /// Callers have checked the schema; samples are read-only, so every
 /// contribution depth is within the path.
-fn expand_option(field: &AddressedField, path: &[Seg], option: OptionSample) -> FieldResolvedOption {
+fn expand_option(
+    field: &AddressedField,
+    path: &[Seg],
+    option: OptionSample,
+) -> FieldResolvedOption {
     FieldResolvedOption {
         option: option.option.to_string(),
         viable: option.viable,
@@ -1152,7 +1155,10 @@ impl AddressedField {
         for depth in (0..=path.len()).rev() {
             let prefix = &path[..depth];
             let (previous, next) = match self.cell(prefix, option, dimension) {
-                Some(cell) => (cell.message_to_parent, self.message_for(cell, depth, dimension)),
+                Some(cell) => (
+                    cell.message_to_parent,
+                    self.message_for(cell, depth, dimension),
+                ),
                 None => (Natural::default(), Natural::default()),
             };
             if let Some(cell) = self.cell_mut(prefix, option, dimension) {
@@ -1191,7 +1197,10 @@ impl AddressedField {
                         return;
                     }
                     let parent = &path[..len - 1];
-                    if !group.as_ref().is_some_and(|(open, _)| open.as_slice() == parent) {
+                    if !group
+                        .as_ref()
+                        .is_some_and(|(open, _)| open.as_slice() == parent)
+                    {
                         if let Some(done) = group.take() {
                             pending.push(done);
                         }
@@ -1200,9 +1209,7 @@ impl AddressedField {
                     // Per (option, dimension) the children arrive in path order, so
                     // each sum adds in the same order as a sorted-key sweep.
                     let sums = &mut group.as_mut().expect("group opened").1;
-                    let sum = sums
-                        .entry((option.clone(), dimension.clone()))
-                        .or_default();
+                    let sum = sums.entry((option.clone(), dimension.clone())).or_default();
                     *sum = sum.add(next);
                 });
             }
@@ -1619,12 +1626,15 @@ impl AddressedField {
     ) -> bool {
         for depth in 0..=path.len() {
             work.parameter_lookups += 1;
-            if self.cell(&path[..depth], option, dimension).is_some_and(|cell| {
-                cell.prior.is_some()
-                    || cell.evidence.precision > 0.0
-                    || cell.evidence.observations > 0
-                    || cell.child_messages.precision > 0.0
-            }) {
+            if self
+                .cell(&path[..depth], option, dimension)
+                .is_some_and(|cell| {
+                    cell.prior.is_some()
+                        || cell.evidence.precision > 0.0
+                        || cell.evidence.observations > 0
+                        || cell.child_messages.precision > 0.0
+                })
+            {
                 return true;
             }
         }
@@ -1814,7 +1824,9 @@ impl AddressedField {
                 used.insert(entry.dimension.as_ptr());
             }
         }
-        self.interner.set.retain(|segment| used.contains(&segment.as_ptr()));
+        self.interner
+            .set
+            .retain(|segment| used.contains(&segment.as_ptr()));
         self.interner.pending.clear();
         self.interner.retry_at = 0;
     }

@@ -53,7 +53,10 @@ impl Hasher {
 fn random_address(rng: &mut Rng, depth: usize, breadth: usize) -> Address {
     let mut a = Address::new();
     for layer in LAYERS.iter().take(depth) {
-        a.insert((*layer).to_owned(), format!("{layer}-{}", rng.below(breadth)));
+        a.insert(
+            (*layer).to_owned(),
+            format!("{layer}-{}", rng.below(breadth)),
+        );
     }
     // occasional malformed coordinates: gap, unknown axis, empty value
     match rng.below(24) {
@@ -75,14 +78,28 @@ fn pick<'a>(rng: &mut Rng, names: &[&'a str]) -> &'a str {
     names[rng.below(names.len())]
 }
 
-fn decisions(rng: &mut Rng, field: &AddressedField, h: &mut Hasher, rounds: usize, breadth: usize, options: &[&str]) {
+fn decisions(
+    rng: &mut Rng,
+    field: &AddressedField,
+    h: &mut Hasher,
+    rounds: usize,
+    breadth: usize,
+    options: &[&str],
+) {
     for _ in 0..rounds {
         let depth = rng.below(LAYERS.len() + 1);
         let a = random_address(rng, depth, breadth);
-        let policy = DecisionPolicy { temperature: rng.unit() * 3.0 - 0.5 };
+        let policy = DecisionPolicy {
+            temperature: rng.unit() * 3.0 - 0.5,
+        };
         h.json("decide", &field.decide(&a, policy).ok());
         h.json("err", &field.decide(&a, policy).err());
-        h.json("among", &field.decide_among(&a, ["", options[0], options[1], "ghost"], policy).ok());
+        h.json(
+            "among",
+            &field
+                .decide_among(&a, ["", options[0], options[1], "ghost"], policy)
+                .ok(),
+        );
         h.json("resolve", &field.resolve(&a, policy).ok());
         for opt in options.iter().take(3).chain(["", "ghost"].iter()) {
             for dim in ["success", "latency", ""] {
@@ -98,7 +115,9 @@ fn scenario(seed: u64) -> u64 {
     let mut field = AddressedField::new(LAYERS);
     // many options -> wide nodes in some seeds
     let wide = rng.below(3) == 0;
-    let options: Vec<String> = (0..(if wide { 45 } else { 5 })).map(|i| format!("opt-{i:02}")).collect();
+    let options: Vec<String> = (0..(if wide { 45 } else { 5 }))
+        .map(|i| format!("opt-{i:02}"))
+        .collect();
     let mut option_refs: Vec<&str> = options.iter().map(String::as_str).collect();
     option_refs.push("");
     let dims = ["success", "latency", "volatility"];
@@ -111,17 +130,32 @@ fn scenario(seed: u64) -> u64 {
                 0 => field.set_default_root_process_variance(v),
                 1 => field.set_dimension_root_process_variance(pick(&mut rng, &dims), v),
                 2 => field.set_default_process_variance(pick(&mut rng, &LAYERS), v),
-                _ => field.set_dimension_process_variance(pick(&mut rng, &dims), pick(&mut rng, &LAYERS), v),
+                _ => field.set_dimension_process_variance(
+                    pick(&mut rng, &dims),
+                    pick(&mut rng, &LAYERS),
+                    v,
+                ),
             };
             h.json("setter", &r);
-            h.json("setter-bad", &field.set_default_process_variance("nope", 1.0));
+            h.json(
+                "setter-bad",
+                &field.set_default_process_variance("nope", 1.0),
+            );
             h.json("setter-neg", &field.set_default_root_process_variance(-1.0));
         }
         let depth = rng.below(LAYERS.len() + 2);
         let a = random_address(&mut rng, depth.min(LAYERS.len()), breadth);
         let option = pick(&mut rng, &option_refs);
         let dim = pick(&mut rng, &dims);
-        let floor = [None, Some("corpus"), Some("operation"), Some("source"), Some("binding"), Some("task"), Some("bogus")][rng.below(7)];
+        let floor = [
+            None,
+            Some("corpus"),
+            Some("operation"),
+            Some("source"),
+            Some("binding"),
+            Some("task"),
+            Some("bogus"),
+        ][rng.below(7)];
         macro_rules! writer {
             ($w:ident, $body:block) => {
                 match floor {
@@ -137,17 +171,39 @@ fn scenario(seed: u64) -> u64 {
             };
         }
         match rng.below(11) {
-            0 => writer!(w, { h.json("prior", &w.set_prior(&a, option, dim, rng.unit() - 0.5)); }),
-            1 => writer!(w, { h.json("weight", &w.set_weight(&a, dim, 0.5 + rng.unit())); }),
-            2 => writer!(w, { h.json("oweight", &w.set_option_weight(&a, option, dim, rng.unit())); }),
-            3 => writer!(w, { h.json("gate", &w.set_gate(&a, option, dim, rng.below(5) != 0)); }),
-            4..=6 => writer!(w, { h.json("observe", &w.observe(&a, option, dim, rng.unit(), 0.01 + rng.unit())); }),
+            0 => writer!(w, {
+                h.json("prior", &w.set_prior(&a, option, dim, rng.unit() - 0.5));
+            }),
+            1 => writer!(w, {
+                h.json("weight", &w.set_weight(&a, dim, 0.5 + rng.unit()));
+            }),
+            2 => writer!(w, {
+                h.json("oweight", &w.set_option_weight(&a, option, dim, rng.unit()));
+            }),
+            3 => writer!(w, {
+                h.json("gate", &w.set_gate(&a, option, dim, rng.below(5) != 0));
+            }),
+            4..=6 => writer!(w, {
+                h.json(
+                    "observe",
+                    &w.observe(&a, option, dim, rng.unit(), 0.01 + rng.unit()),
+                );
+            }),
             7 => writer!(w, {
-                let ev = sporewright::field::Evidence::from_observation(rng.unit(), 0.1 + rng.unit()).unwrap();
+                let ev =
+                    sporewright::field::Evidence::from_observation(rng.unit(), 0.1 + rng.unit())
+                        .unwrap();
                 h.json("merge", &w.merge_evidence(&a, option, dim, ev));
             }),
-            8 => writer!(w, { h.json("discount", &w.discount_evidence(&a, option, dim, rng.unit() * 1.2 - 0.1)); }),
-            _ => writer!(w, { h.json("compact", &w.compact_subtree(&a, option, dim)); }),
+            8 => writer!(w, {
+                h.json(
+                    "discount",
+                    &w.discount_evidence(&a, option, dim, rng.unit() * 1.2 - 0.1),
+                );
+            }),
+            _ => writer!(w, {
+                h.json("compact", &w.compact_subtree(&a, option, dim));
+            }),
         }
         if step % 50 == 49 {
             decisions(&mut rng, &field, &mut h, 3, breadth, &option_refs);
@@ -167,9 +223,17 @@ fn scenario(seed: u64) -> u64 {
         decisions(&mut rng, &reloaded, &mut h, 20, breadth, &option_refs);
         // and a populated reloaded field still accepts setters / writes
         let mut reloaded = reloaded;
-        h.json("rsetter", &reloaded.set_default_process_variance("source", 0.9));
+        h.json(
+            "rsetter",
+            &reloaded.set_default_process_variance("source", 0.9),
+        );
         let a = random_address(&mut rng, 3, breadth);
-        h.json("robserve", &reloaded.root_writer().observe(&a, "opt-01", "success", 0.4, 0.3));
+        h.json(
+            "robserve",
+            &reloaded
+                .root_writer()
+                .observe(&a, "opt-01", "success", 0.4, 0.3),
+        );
         decisions(&mut rng, &reloaded, &mut h, 5, breadth, &option_refs);
     } else {
         h.feed(b"reload-none");
@@ -215,11 +279,13 @@ fn snapshot_fuzz(rng: &mut Rng, snapshot: &str, h: &mut Hasher) {
             }
             4 => {
                 let i = pickcell(rng);
-                v["cells"][i]["evidence"] = serde_json::json!({"precision": -1.0, "information": 0.0, "observations": 1});
+                v["cells"][i]["evidence"] =
+                    serde_json::json!({"precision": -1.0, "information": 0.0, "observations": 1});
             }
             5 => {
                 let i = pickcell(rng);
-                v["cells"][i]["evidence"] = serde_json::json!({"precision": 0.0, "information": 2.0, "observations": 1});
+                v["cells"][i]["evidence"] =
+                    serde_json::json!({"precision": 0.0, "information": 2.0, "observations": 1});
             }
             6 => {
                 let i = pickcell(rng);
@@ -280,7 +346,13 @@ fn snapshot_fuzz(rng: &mut Rng, snapshot: &str, h: &mut Hasher) {
             Err(_) => h.feed(b"utf8"),
         }
     }
-    for text in ["", "{}", "null", "[]", "{\"layers\":[],\"default_process_variance\":[],\"cells\":[]}"] {
+    for text in [
+        "",
+        "{}",
+        "null",
+        "[]",
+        "{\"layers\":[],\"default_process_variance\":[],\"cells\":[]}",
+    ] {
         load(text, h);
     }
     let _ = address([("corpus", "x")]);
