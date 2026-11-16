@@ -270,10 +270,22 @@ fn compact_decision_expands_to_the_full_decision_and_snapshots_stay_compatible()
     let policy = DecisionPolicy { temperature: 0.7 };
     let compact = field.decide_compact(&a, policy).unwrap();
     let full = field.decide(&a, policy).unwrap();
-    assert_eq!(compact.clone().into_decision(&field), full);
-    assert_eq!(compact.address(&field), full.address);
-    let one = compact.expand_option(&field, "class-003").unwrap();
+    assert_eq!(compact.clone().into_decision(&field).unwrap(), full);
+    assert_eq!(compact.address(&field).unwrap(), full.address);
+    let one = compact.expand_option(&field, "class-003").unwrap().unwrap();
+    assert!(compact.expand_option(&field, "absent").unwrap().is_none());
     assert!(full.alternatives.contains(&one));
+
+    // Expansion refuses a field with another schema instead of mislabelling.
+    let other = AddressedField::new(["a", "b"]);
+    assert_eq!(
+        compact.clone().into_decision(&other),
+        Err(sporewright::field::FieldError::InvalidSchema)
+    );
+    assert!(compact.expand_option(&other, "class-003").is_err());
+    assert!(compact.address(&other).is_err());
+    assert_eq!(compact.alternatives().len(), 12);
+    assert_eq!(compact.alternatives()[0].dimensions()[0].contributions().len(), 7);
 
     // Canonical snapshot reloads to the same bytes; a reordered one with a
     // repeated address key (last value wins, as in a map) loads too.

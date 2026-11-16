@@ -708,36 +708,105 @@ pub struct ResidualSample {
     pub observations: u64,
 }
 
+/// One dimension of a [`OptionSample`]. Read-only: the contributions line up
+/// with the decision path, which expansion relies on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimensionSample {
-    pub dimension: Arc<str>,
-    pub mean: f64,
-    pub variance: f64,
-    pub weight: f64,
-    pub contribution: f64,
-    pub contributions: Vec<ResidualSample>,
+    dimension: Arc<str>,
+    mean: f64,
+    variance: f64,
+    weight: f64,
+    contribution: f64,
+    contributions: Vec<ResidualSample>,
 }
 
+impl DimensionSample {
+    pub fn dimension(&self) -> &str {
+        &self.dimension
+    }
+    pub fn mean(&self) -> f64 {
+        self.mean
+    }
+    pub fn variance(&self) -> f64 {
+        self.variance
+    }
+    pub fn weight(&self) -> f64 {
+        self.weight
+    }
+    pub fn contribution(&self) -> f64 {
+        self.contribution
+    }
+    /// Root first, then one sample per path coordinate; empty when the
+    /// dimension holds no numeric state on the path.
+    pub fn contributions(&self) -> &[ResidualSample] {
+        &self.contributions
+    }
+}
+
+/// One ranked option of a [`CompactDecision`] (read-only).
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionSample {
-    pub option: Arc<str>,
-    pub viable: bool,
-    pub expected_score: f64,
-    pub score_variance: f64,
-    pub decision_score: f64,
-    pub dimensions: Vec<DimensionSample>,
+    option: Arc<str>,
+    viable: bool,
+    expected_score: f64,
+    score_variance: f64,
+    decision_score: f64,
+    dimensions: Vec<DimensionSample>,
+}
+
+impl OptionSample {
+    pub fn option(&self) -> &str {
+        &self.option
+    }
+    pub fn viable(&self) -> bool {
+        self.viable
+    }
+    pub fn expected_score(&self) -> f64 {
+        self.expected_score
+    }
+    pub fn score_variance(&self) -> f64 {
+        self.score_variance
+    }
+    pub fn decision_score(&self) -> f64 {
+        self.decision_score
+    }
+    pub fn dimensions(&self) -> &[DimensionSample] {
+        &self.dimensions
+    }
 }
 
 /// A decision without materialised addresses: traces refer to the decision path
 /// by depth and options and dimensions are shared strings. Numerically identical
 /// to [`FieldDecision`]; call [`CompactDecision::into_decision`] to build the
 /// address maps, or [`CompactDecision::expand_option`] for one option only.
+///
+/// The decision remembers a fingerprint of the layer names it was made under.
+/// Expanding it against a field with a different schema returns
+/// [`FieldError::InvalidSchema`] instead of producing wrong addresses.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompactDecision {
     path: Vec<Arc<str>>,
+    schema: u64,
     pub policy: DecisionPolicy,
-    pub alternatives: Vec<OptionSample>,
+    alternatives: Vec<OptionSample>,
     pub work: ResolveWork,
+}
+
+/// FNV-1a over the length-prefixed layer names.
+fn schema_fingerprint(layers: &[String]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    feed(&(layers.len() as u64).to_le_bytes());
+    for layer in layers {
+        feed(&(layer.len() as u64).to_le_bytes());
+        feed(layer.as_bytes());
+    }
+    hash
 }
 
 impl CompactDecision {
@@ -746,11 +815,28 @@ impl CompactDecision {
         &self.path
     }
 
+    /// The ranked options, best first.
+    pub fn alternatives(&self) -> &[OptionSample] {
+        &self.alternatives
+    }
+
+    fn check(&self, field: &AddressedField) -> Result<(), FieldError> {
+        if self.schema == schema_fingerprint(&field.layers) && self.path.len() <= field.layers.len()
+        {
+            Ok(())
+        } else {
+            Err(FieldError::InvalidSchema)
+        }
+    }
+
     /// Materialise the full [`FieldDecision`] (the cost the compact form avoids).
-    pub fn into_decision(self, field: &AddressedField) -> FieldDecision {
+    /// `Err(InvalidSchema)` when `field` has different layers than the field
+    /// that made the decision.
+    pub fn into_decision(self, field: &AddressedField) -> Result<FieldDecision, FieldError> {
+        self.check(field)?;
         let address = field.address_for_path(&self.path);
         let path = self.path;
-        FieldDecision {
+        Ok(FieldDecision {
             address,
             policy: self.policy,
             alternatives: self
@@ -759,7 +845,7 @@ impl CompactDecision {
                 .map(|option| expand_option(field, &path, option))
                 .collect(),
             work: self.work,
-        }
+        })
     }
 
     /// Materialise one alternative, e.g. only the selected option of a receipt.
@@ -767,19 +853,24 @@ impl CompactDecision {
         &self,
         field: &AddressedField,
         option: &str,
-    ) -> Option<FieldResolvedOption> {
-        self.alternatives
+    ) -> Result<Option<FieldResolvedOption>, FieldError> {
+        self.check(field)?;
+        Ok(self
+            .alternatives
             .iter()
             .find(|candidate| &*candidate.option == option)
-            .map(|candidate| expand_option(field, &self.path, candidate.clone()))
+            .map(|candidate| expand_option(field, &self.path, candidate.clone())))
     }
 
     /// The decision address only.
-    pub fn address(&self, field: &AddressedField) -> Address {
-        field.address_for_path(&self.path)
+    pub fn address(&self, field: &AddressedField) -> Result<Address, FieldError> {
+        self.check(field)?;
+        Ok(field.address_for_path(&self.path))
     }
 }
 
+/// Callers have checked the schema; samples are read-only, so every
+/// contribution depth is within the path.
 fn expand_option(field: &AddressedField, path: &[Seg], option: OptionSample) -> FieldResolvedOption {
     FieldResolvedOption {
         option: option.option.to_string(),
@@ -1609,6 +1700,7 @@ impl AddressedField {
         work.ranked_options = alternatives.len();
         CompactDecision {
             path,
+            schema: schema_fingerprint(&self.layers),
             policy,
             alternatives,
             work,
@@ -1649,7 +1741,7 @@ impl AddressedField {
         input: &Address,
         policy: DecisionPolicy,
     ) -> Result<FieldDecision, FieldError> {
-        Ok(self.decide_compact(input, policy)?.into_decision(self))
+        self.decide_compact(input, policy)?.into_decision(self)
     }
 
     /// Resolve only options allowed by the current host/product configuration.
@@ -1659,9 +1751,8 @@ impl AddressedField {
         options: impl IntoIterator<Item = S>,
         policy: DecisionPolicy,
     ) -> Result<FieldDecision, FieldError> {
-        Ok(self
-            .decide_among_compact(input, options, policy)?
-            .into_decision(self))
+        self.decide_among_compact(input, options, policy)?
+            .into_decision(self)
     }
 
     pub fn resolve(
