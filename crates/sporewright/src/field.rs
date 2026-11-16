@@ -341,7 +341,13 @@ type Seg = Arc<str>;
 /// Deduplicates strings stored by the field. It carries no state of its own, so
 /// two fields are equal regardless of how their interners were populated.
 #[derive(Clone, Debug, Default)]
-struct Interner(HashSet<Seg>);
+struct Interner {
+    set: HashSet<Seg>,
+    /// Strings of compacted paths that something outside the field (a held
+    /// [`CompactDecision`], a cloned field) still pinned at release time.
+    pending: Vec<Seg>,
+    retry_at: usize,
+}
 
 impl PartialEq for Interner {
     fn eq(&self, _other: &Self) -> bool {
@@ -351,17 +357,50 @@ impl PartialEq for Interner {
 
 impl Interner {
     fn intern(&mut self, value: &str) -> Seg {
-        if let Some(found) = self.0.get(value) {
+        if let Some(found) = self.set.get(value) {
             return found.clone();
         }
         let seg: Seg = Arc::from(value);
-        self.0.insert(seg.clone());
+        self.set.insert(seg.clone());
         seg
+    }
+
+    /// Drop interned strings that nothing references any more. `fresh` holds
+    /// the strings of just-removed paths; the caller must have dropped every
+    /// other temporary clone first. Strings still pinned from outside are kept
+    /// on a pending list and retried: always while it is short, and each time it
+    /// doubles after that, so the retries cost O(1) amortised per release.
+    fn release(&mut self, mut fresh: Vec<Seg>) {
+        fresh.sort_unstable();
+        fresh.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        // references: the set, `fresh`, and a duplicate on `pending` if any
+        for segment in fresh {
+            if Arc::strong_count(&segment) == 2 {
+                self.set.remove(&segment);
+            } else {
+                self.pending.push(segment);
+            }
+        }
+        if self.pending.len() <= 64 || self.pending.len() >= self.retry_at {
+            self.pending.sort_unstable();
+            self.pending.dedup_by(|a, b| Arc::ptr_eq(a, b));
+            let set = &mut self.set;
+            // references: the set and this list entry
+            self.pending.retain(|segment| {
+                if Arc::strong_count(segment) == 2 {
+                    set.remove(segment);
+                    false
+                } else {
+                    true
+                }
+            });
+            self.retry_at = (self.pending.len() * 2).max(128);
+        }
     }
 
     /// The interned handle when one exists, else a fresh unregistered one.
     fn lookup(&self, value: &str) -> Seg {
-        self.0
+        self.set
             .get(value)
             .cloned()
             .unwrap_or_else(|| Arc::from(value))
@@ -972,7 +1011,7 @@ impl AddressedField {
         path: &[Seg],
         option: &str,
         dimension: &str,
-    ) -> Result<CompactionTrace, FieldError> {
+    ) -> Result<(CompactionTrace, Vec<Seg>), FieldError> {
         if path.is_empty() {
             return Err(FieldError::RootCompaction);
         }
@@ -1027,33 +1066,30 @@ impl AddressedField {
                 self.nodes.remove(&**indexed_path);
             }
         }
-        // Release interned strings only the removed paths still referenced.
-        let mut released: Vec<Seg> = compacted
+        // Interned strings only the removed paths referenced are released by
+        // the caller, once its own path clones are gone.
+        let released: Vec<Seg> = compacted
             .iter()
             .flat_map(|indexed_path| indexed_path.iter().cloned())
             .collect();
         let removed_cells = compacted.len();
         drop(compacted);
-        released.sort_unstable();
-        released.dedup_by(|a, b| Arc::ptr_eq(a, b));
-        for segment in released {
-            if Arc::strong_count(&segment) == 2 {
-                self.interner.0.remove(&segment);
-            }
-        }
         self.index_coordinate(parent_path, option, dimension);
         self.process_variance_frozen = true;
         let updated_nodes = self.recompute_up(parent_path, option, dimension);
 
-        Ok(CompactionTrace {
-            address: self.address_for_path(path),
-            compacted_into: self.address_for_path(parent_path),
-            option: option.to_owned(),
-            dimension: dimension.to_owned(),
-            observations,
-            removed_cells,
-            updated_nodes,
-        })
+        Ok((
+            CompactionTrace {
+                address: self.address_for_path(path),
+                compacted_into: self.address_for_path(parent_path),
+                option: option.to_owned(),
+                dimension: dimension.to_owned(),
+                observations,
+                removed_cells,
+                updated_nodes,
+            },
+            released,
+        ))
     }
 
     fn posterior_path(
@@ -1437,6 +1473,45 @@ impl AddressedField {
             .collect()
     }
 
+    /// Drop every interned string no stored cell references (O(cells)). Compaction
+    /// already releases the strings of the subtrees it removes, so this is only
+    /// needed to reclaim strings that a held [`CompactDecision`] or a cloned
+    /// field pinned at the time.
+    pub fn sweep_interner(&mut self) {
+        let mut used: HashSet<*const u8> = HashSet::new();
+        for (path, node) in &self.nodes {
+            used.extend(path.iter().map(|segment| segment.as_ptr()));
+            for entry in node {
+                used.insert(entry.option.as_ptr());
+                used.insert(entry.dimension.as_ptr());
+            }
+        }
+        self.interner.set.retain(|segment| used.contains(&segment.as_ptr()));
+        self.interner.pending.clear();
+        self.interner.retry_at = 0;
+    }
+
+    /// `(interned strings, interned strings no cell references)`; diagnostic,
+    /// O(cells).
+    #[doc(hidden)]
+    pub fn interner_stats(&self) -> (usize, usize) {
+        let mut used: HashSet<*const u8> = HashSet::new();
+        for (path, node) in &self.nodes {
+            used.extend(path.iter().map(|segment| segment.as_ptr()));
+            for entry in node {
+                used.insert(entry.option.as_ptr());
+                used.insert(entry.dimension.as_ptr());
+            }
+        }
+        let unused = self
+            .interner
+            .set
+            .iter()
+            .filter(|segment| !used.contains(&segment.as_ptr()))
+            .count();
+        (self.interner.set.len(), unused)
+    }
+
     /// Number of materialized internal parameter nodes, including zero-state
     /// prefixes required by cached message passing.
     pub fn stored_cell_count(&self) -> usize {
@@ -1804,7 +1879,11 @@ impl FieldWriter<'_> {
                 return Err(FieldError::WriteUp);
             }
         }
-        self.field.compact_subtree(&path, option, dimension)
+        let result = self.field.compact_subtree(&path, option, dimension);
+        drop(path);
+        let (trace, released) = result?;
+        self.field.interner.release(released);
+        Ok(trace)
     }
 }
 

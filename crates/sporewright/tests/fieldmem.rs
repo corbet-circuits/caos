@@ -287,3 +287,66 @@ fn compact_decision_expands_to_the_full_decision_and_snapshots_stay_compatible()
     let duplicate = r#"{"layers":["a"],"default_process_variance":[1.0],"cells":[{"address":{"a":"x"},"option":"o","dimension":"q","prior":1.0},{"address":{"a":"x"},"option":"o","dimension":"q","prior":2.0}]}"#;
     assert!(AddressedField::from_json(duplicate).is_none());
 }
+
+fn leak_setup() -> AddressedField {
+    let mut f = AddressedField::new(["host", "task"]);
+    let mut w = f.root_writer();
+    w.observe(&address([("host", "keep")]), "o", "d", 0.5, 0.2).unwrap();
+    w.observe(&address([("host", "gone"), ("task", "gone-task")]), "o", "d", 0.5, 0.2)
+        .unwrap();
+    f
+}
+
+#[test]
+fn compaction_releases_interned_strings() {
+    let retire = |f: &mut AddressedField| {
+        f.root_writer()
+            .compact_subtree(&address([("host", "gone")]), "o", "d")
+            .unwrap();
+    };
+    // plain compaction: nothing unused is left behind
+    let mut f = leak_setup();
+    retire(&mut f);
+    assert_eq!(f.interner_stats().1, 0);
+
+    // a held compact decision pins strings; they go once it is dropped
+    let mut f = leak_setup();
+    let held = f
+        .decide_compact(
+            &address([("host", "gone"), ("task", "gone-task")]),
+            DecisionPolicy::default(),
+        )
+        .unwrap();
+    retire(&mut f);
+    assert!(f.interner_stats().1 > 0);
+    drop(held);
+    f.sweep_interner();
+    assert_eq!(f.interner_stats().1, 0);
+
+    // a live clone pins strings too; the next compaction retries them
+    let mut f = leak_setup();
+    let other = f.clone();
+    retire(&mut f);
+    drop(other);
+    f.root_writer()
+        .observe(&address([("host", "h2"), ("task", "t2")]), "o", "d", 0.5, 0.2)
+        .unwrap();
+    f.root_writer()
+        .compact_subtree(&address([("host", "h2")]), "o", "d")
+        .unwrap();
+    assert_eq!(f.interner_stats().1, 0);
+
+    // churn: 10k retired hosts leave nothing unused
+    let mut f = AddressedField::new(["host", "task"]);
+    for i in 0..10_000 {
+        let (h, t) = (format!("h{i}"), format!("t{i}"));
+        f.root_writer()
+            .observe(&address([("host", &h), ("task", &t)]), "o", "d", 0.5, 0.2)
+            .unwrap();
+        f.root_writer()
+            .compact_subtree(&address([("host", &h)]), "o", "d")
+            .unwrap();
+    }
+    assert_eq!(f.interner_stats().1, 0);
+    assert!(f.interner_stats().0 <= 8, "interned: {}", f.interner_stats().0);
+}
