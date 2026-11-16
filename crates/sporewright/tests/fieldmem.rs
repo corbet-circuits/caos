@@ -111,7 +111,7 @@ fn scenario(seed: u64) -> (u64, u64) {
             3 => {
                 let _ = w.set_gate(&a, option, dim, rng.below(5) != 0);
             }
-            4 | 5 | 6 => {
+            4..=6 => {
                 let _ = w.observe(&a, option, dim, rng.unit(), 0.01 + rng.unit());
             }
             _ => {
@@ -252,6 +252,38 @@ fn heap_report() {
     );
     drop(d);
     PEAK.store(base, Relaxed);
+    let d = field.decide_compact(&a, DecisionPolicy::default()).unwrap();
+    println!(
+        "decide_compact 200: peak_extra={} retained_extra={}",
+        PEAK.load(Relaxed) - base,
+        live() - base
+    );
+    drop(d);
+    PEAK.store(base, Relaxed);
     let r = field.resolve(&a, DecisionPolicy::default()).unwrap();
     println!("resolve 200: peak_extra={} selected={}", PEAK.load(Relaxed) - base, r.len());
+}
+
+#[test]
+fn compact_decision_expands_to_the_full_decision_and_snapshots_stay_compatible() {
+    let (field, a, _) = candidate_field(12);
+    let policy = DecisionPolicy { temperature: 0.7 };
+    let compact = field.decide_compact(&a, policy).unwrap();
+    let full = field.decide(&a, policy).unwrap();
+    assert_eq!(compact.clone().into_decision(&field), full);
+    assert_eq!(compact.address(&field), full.address);
+    let one = compact.expand_option(&field, "class-003").unwrap();
+    assert!(full.alternatives.contains(&one));
+
+    // Canonical snapshot reloads to the same bytes; a reordered one with a
+    // repeated address key (last value wins, as in a map) loads too.
+    let json = field.to_json();
+    assert_eq!(AddressedField::from_json(&json).unwrap().to_json(), json);
+    let loose = r#"{"cells":[{"dimension":"q","option":"o","address":{"b":"1","b":"2","a":"x"},"prior":0.5}],"default_process_variance":[1.0,1.0],"layers":["a","b"]}"#;
+    let loaded = AddressedField::from_json(loose).unwrap();
+    assert!(loaded
+        .to_json()
+        .contains(r#""address":{"a":"x","b":"2"},"option":"o","dimension":"q","prior":0.5"#));
+    let duplicate = r#"{"layers":["a"],"default_process_variance":[1.0],"cells":[{"address":{"a":"x"},"option":"o","dimension":"q","prior":1.0},{"address":{"a":"x"},"option":"o","dimension":"q","prior":2.0}]}"#;
+    assert!(AddressedField::from_json(duplicate).is_none());
 }

@@ -5,10 +5,31 @@
 //! product-declared layers. Numeric priors add along that path. Observations are
 //! retained as Gaussian natural sufficient statistics and update cached subtree
 //! messages on the leaf-to-root path only.
+//!
+//! # Memory and cost
+//!
+//! * Cells are stored once per address path (sorted `(option, dimension)`
+//!   vectors under one path-keyed map) with interned strings: about 1.1 KB per
+//!   leaf address in the orchestrator's six-layer layout, instead of 5.4 KB when
+//!   every prefix of every cell cloned its own path, option and dimension.
+//! * [`AddressedField::decide_compact`] / [`AddressedField::decide_among_compact`]
+//!   return a [`CompactDecision`] whose traces refer to the decision path by
+//!   depth, so no [`Address`] map is built per depth, option or dimension (a
+//!   200-candidate decision peaks at about 0.17 MB instead of 1.7 MB).
+//!   [`AddressedField::decide`], [`AddressedField::decide_among`] and
+//!   [`AddressedField::receipt`] keep their signatures and results; they expand
+//!   the compact form with [`CompactDecision::into_decision`]. Callers that only
+//!   read numbers (`resolve`, volatility lenses) should use the compact form, and
+//!   receipts can expand only the selected option with
+//!   [`CompactDecision::expand_option`].
+//! * `to_json` streams cells and `from_json` reads addresses as pairs; the JSON
+//!   format is unchanged byte for byte.
 
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Bound;
+use std::sync::Arc;
 
 /// The shared option slot used by dimension weights.
 pub const SHARED: &str = "";
@@ -115,16 +136,12 @@ struct Cell {
     prior: Option<f64>,
     weight: Option<f64>,
     gate: Option<bool>,
+    /// Explicitly declared (prior, weight, gate or evidence), as opposed to a
+    /// zero-state prefix created only for message passing.
+    indexed: bool,
     evidence: Evidence,
     child_messages: Natural,
     message_to_parent: Natural,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct CellKey {
-    path: Vec<String>,
-    option: String,
-    dimension: String,
 }
 
 /// One serialized sparse field cell. Cached messages are deliberately omitted.
@@ -282,8 +299,238 @@ fn fcmp(left: f64, right: f64) -> Ordering {
         })
 }
 
+fn process_variance_of(
+    defaults: &[f64],
+    per_dimension: &BTreeMap<String, Vec<f64>>,
+    dimension: &str,
+    depth: usize,
+) -> f64 {
+    per_dimension
+        .get(dimension)
+        .map(Vec::as_slice)
+        .unwrap_or(defaults)[depth]
+}
+
+/// The message a cell at `path_len` sends upward (zero for the root).
+fn message_of(
+    cell: &Cell,
+    path_len: usize,
+    dimension: &str,
+    defaults: &[f64],
+    per_dimension: &BTreeMap<String, Vec<f64>>,
+) -> Natural {
+    if path_len == 0 {
+        return Natural::default();
+    }
+    let likelihood = AddressedField::subtree(cell);
+    let Some(like) = gaussian_from_natural(likelihood) else {
+        return Natural::default();
+    };
+    let transition = process_variance_of(defaults, per_dimension, dimension, path_len - 1);
+    let prior = cell.prior.unwrap_or(0.0);
+    natural_from_gaussian(Gaussian {
+        mean: like.mean - prior,
+        variance: like.variance + transition,
+    })
+}
+
+/// Interned string handle. Path segments, option names and dimension names
+/// repeat across thousands of cells; one shared allocation serves them all.
+type Seg = Arc<str>;
+
+/// Deduplicates strings stored by the field. It carries no state of its own, so
+/// two fields are equal regardless of how their interners were populated.
+#[derive(Clone, Debug, Default)]
+struct Interner(HashSet<Seg>);
+
+impl PartialEq for Interner {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Interner {
+    fn intern(&mut self, value: &str) -> Seg {
+        if let Some(found) = self.0.get(value) {
+            return found.clone();
+        }
+        let seg: Seg = Arc::from(value);
+        self.0.insert(seg.clone());
+        seg
+    }
+
+    /// The interned handle when one exists, else a fresh unregistered one.
+    fn lookup(&self, value: &str) -> Seg {
+        self.0
+            .get(value)
+            .cloned()
+            .unwrap_or_else(|| Arc::from(value))
+    }
+}
+
+/// A parent path with the summed child messages per (option, dimension).
+type ChildSums = (Vec<Seg>, Vec<(Seg, Seg, Natural)>);
+
+/// One stored parameter at a path, ordered by (option, dimension).
+#[derive(Clone, Debug, PartialEq)]
+struct Entry {
+    option: Seg,
+    dimension: Seg,
+    cell: Cell,
+}
+
+/// All cells at one address path, sorted by (option, dimension). A path holds a
+/// handful of cells, so a tightly sized sorted vector beats a nested map.
+type Node = Vec<Entry>;
+
+fn find(node: &[Entry], option: &str, dimension: &str) -> Result<usize, usize> {
+    node.binary_search_by(|entry| (&*entry.option, &*entry.dimension).cmp(&(option, dimension)))
+}
+
+/// The contiguous run of entries for one option.
+fn option_run<'a>(node: &'a [Entry], option: &str) -> &'a [Entry] {
+    let low = node.partition_point(|entry| &*entry.option < option);
+    let high = low + node[low..].partition_point(|entry| &*entry.option == option);
+    &node[low..high]
+}
+
+fn is_explicit(cell: &Cell) -> bool {
+    cell.prior.is_some()
+        || cell.weight.is_some()
+        || cell.gate.is_some()
+        || !is_empty_evidence(&cell.evidence)
+}
+
+/// One residual along a decision path. The depth is the sample's index in
+/// [`DimensionSample::contributions`]: index 0 is the implicit root, index `i`
+/// the first `i` coordinates of the decision path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResidualSample {
+    pub posterior_mean: f64,
+    pub posterior_variance: f64,
+    pub residual_mean: f64,
+    pub declared_prior: f64,
+    pub observations: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimensionSample {
+    pub dimension: Arc<str>,
+    pub mean: f64,
+    pub variance: f64,
+    pub weight: f64,
+    pub contribution: f64,
+    pub contributions: Vec<ResidualSample>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionSample {
+    pub option: Arc<str>,
+    pub viable: bool,
+    pub expected_score: f64,
+    pub score_variance: f64,
+    pub decision_score: f64,
+    pub dimensions: Vec<DimensionSample>,
+}
+
+/// A decision without materialised addresses: traces refer to the decision path
+/// by depth and options and dimensions are shared strings. Numerically identical
+/// to [`FieldDecision`]; call [`CompactDecision::into_decision`] to build the
+/// address maps, or [`CompactDecision::expand_option`] for one option only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompactDecision {
+    path: Vec<Arc<str>>,
+    pub policy: DecisionPolicy,
+    pub alternatives: Vec<OptionSample>,
+    pub work: ResolveWork,
+}
+
+impl CompactDecision {
+    /// The decision path, one value per leading layer of the field.
+    pub fn path(&self) -> &[Arc<str>] {
+        &self.path
+    }
+
+    /// Materialise the full [`FieldDecision`] (the cost the compact form avoids).
+    pub fn into_decision(self, field: &AddressedField) -> FieldDecision {
+        let address = field.address_for_path(&self.path);
+        let path = self.path;
+        FieldDecision {
+            address,
+            policy: self.policy,
+            alternatives: self
+                .alternatives
+                .into_iter()
+                .map(|option| expand_option(field, &path, option))
+                .collect(),
+            work: self.work,
+        }
+    }
+
+    /// Materialise one alternative, e.g. only the selected option of a receipt.
+    pub fn expand_option(
+        &self,
+        field: &AddressedField,
+        option: &str,
+    ) -> Option<FieldResolvedOption> {
+        self.alternatives
+            .iter()
+            .find(|candidate| &*candidate.option == option)
+            .map(|candidate| expand_option(field, &self.path, candidate.clone()))
+    }
+
+    /// The decision address only.
+    pub fn address(&self, field: &AddressedField) -> Address {
+        field.address_for_path(&self.path)
+    }
+}
+
+fn expand_option(field: &AddressedField, path: &[Seg], option: OptionSample) -> FieldResolvedOption {
+    FieldResolvedOption {
+        option: option.option.to_string(),
+        viable: option.viable,
+        expected_score: option.expected_score,
+        score_variance: option.score_variance,
+        decision_score: option.decision_score,
+        dimensions: option
+            .dimensions
+            .into_iter()
+            .map(|dimension| FieldDimensionTrace {
+                dimension: dimension.dimension.to_string(),
+                mean: dimension.mean,
+                variance: dimension.variance,
+                weight: dimension.weight,
+                contribution: dimension.contribution,
+                contributions: dimension
+                    .contributions
+                    .into_iter()
+                    .enumerate()
+                    .map(|(depth, sample)| ResidualTrace {
+                        address: if depth == 0 {
+                            Address::new()
+                        } else {
+                            field.address_for_path(&path[..depth])
+                        },
+                        posterior_mean: sample.posterior_mean,
+                        posterior_variance: sample.posterior_variance,
+                        residual_mean: sample.residual_mean,
+                        declared_prior: sample.declared_prior,
+                        observations: sample.observations,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
 /// A sparse addressed field. Stored state grows only when a product declares a
 /// parameter or supplies evidence for an address/option/dimension coordinate.
+///
+/// Cells live in one map keyed by address path (stored once per path) whose
+/// nodes are sorted (option, dimension) vectors; strings are interned. The old
+/// separate `path_index` and `state_dimensions` indexes are derived: an entry
+/// exists in the node for every stored cell, and `Cell::indexed` marks the
+/// explicitly declared ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AddressedField {
     pub layers: Vec<String>,
@@ -291,9 +538,8 @@ pub struct AddressedField {
     default_process_variance: Vec<f64>,
     dimension_root_process_variance: BTreeMap<String, f64>,
     dimension_process_variance: BTreeMap<String, Vec<f64>>,
-    cells: BTreeMap<CellKey, Cell>,
-    state_dimensions: BTreeMap<(Vec<String>, String), BTreeSet<String>>,
-    path_index: BTreeMap<Vec<String>, BTreeSet<(String, String)>>,
+    nodes: BTreeMap<Box<[Seg]>, Node>,
+    interner: Interner,
     process_variance_frozen: bool,
 }
 
@@ -312,9 +558,8 @@ impl AddressedField {
             layers,
             dimension_root_process_variance: BTreeMap::new(),
             dimension_process_variance: BTreeMap::new(),
-            cells: BTreeMap::new(),
-            state_dimensions: BTreeMap::new(),
-            path_index: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            interner: Interner::default(),
             process_variance_frozen: false,
         })
     }
@@ -333,15 +578,25 @@ impl AddressedField {
         self.layers.iter().position(|candidate| candidate == layer)
     }
 
-    fn path(&self, input: &Address) -> Result<Vec<String>, FieldError> {
-        if input.keys().any(|axis| self.layer_index(axis).is_none()) {
+    fn path(&self, input: &Address) -> Result<Vec<Seg>, FieldError> {
+        self.path_with(input.keys().map(String::as_str), |layer| {
+            input.get(layer).map(String::as_str)
+        })
+    }
+
+    fn path_with<'a>(
+        &self,
+        mut keys: impl Iterator<Item = &'a str>,
+        get: impl Fn(&str) -> Option<&'a str>,
+    ) -> Result<Vec<Seg>, FieldError> {
+        if keys.any(|axis| self.layer_index(axis).is_none()) {
             return Err(FieldError::UnknownCoordinate);
         }
         let mut path = Vec::new();
         let mut gap = false;
         for layer in &self.layers {
-            match input.get(layer).filter(|value| !value.is_empty()) {
-                Some(value) if !gap => path.push(value.clone()),
+            match get(layer).filter(|value| !value.is_empty()) {
+                Some(value) if !gap => path.push(self.interner.lookup(value)),
                 Some(_) => return Err(FieldError::AddressGap),
                 None => gap = true,
             }
@@ -349,26 +604,33 @@ impl AddressedField {
         Ok(path)
     }
 
-    fn address_for_path(&self, path: &[String]) -> Address {
+    fn address_for_path(&self, path: &[Seg]) -> Address {
         self.layers
             .iter()
             .zip(path)
-            .map(|(layer, value)| (layer.clone(), value.clone()))
+            .map(|(layer, value)| (layer.clone(), value.to_string()))
             .collect()
     }
 
-    fn key(path: &[String], option: &str, dimension: &str) -> CellKey {
-        CellKey {
-            path: path.to_vec(),
-            option: option.to_owned(),
-            dimension: dimension.to_owned(),
-        }
+    fn cell(&self, path: &[Seg], option: &str, dimension: &str) -> Option<&Cell> {
+        let node = self.nodes.get(path)?;
+        find(node, option, dimension).ok().map(|at| &node[at].cell)
+    }
+
+    fn cell_mut(&mut self, path: &[Seg], option: &str, dimension: &str) -> Option<&mut Cell> {
+        let node = self.nodes.get_mut(path)?;
+        find(node, option, dimension)
+            .ok()
+            .map(move |at| &mut node[at].cell)
     }
 
     fn process_variance(&self, dimension: &str, depth: usize) -> f64 {
-        self.dimension_process_variance
-            .get(dimension)
-            .unwrap_or(&self.default_process_variance)[depth]
+        process_variance_of(
+            &self.default_process_variance,
+            &self.dimension_process_variance,
+            dimension,
+            depth,
+        )
     }
 
     fn root_process_variance(&self, dimension: &str) -> f64 {
@@ -462,67 +724,68 @@ impl AddressedField {
         }
     }
 
-    fn ensure_path(&mut self, path: &[String], option: &str, dimension: &str) {
+    fn ensure_path(&mut self, path: &[Seg], option: &str, dimension: &str) {
+        let option = self.interner.intern(option);
+        let dimension = self.interner.intern(dimension);
         for depth in 0..=path.len() {
             let prefix = &path[..depth];
-            let key = Self::key(prefix, option, dimension);
-            self.cells.entry(key).or_default();
-            self.state_dimensions
-                .entry((prefix.to_vec(), option.to_owned()))
-                .or_default()
-                .insert(dimension.to_owned());
+            if !self.nodes.contains_key(prefix) {
+                let key: Box<[Seg]> = prefix
+                    .iter()
+                    .map(|segment| self.interner.intern(segment))
+                    .collect();
+                self.nodes.insert(key, Vec::new());
+            }
+            let node = self.nodes.get_mut(prefix).expect("node just ensured");
+            if let Err(at) = find(node, &option, &dimension) {
+                node.reserve_exact(1);
+                node.insert(
+                    at,
+                    Entry {
+                        option: option.clone(),
+                        dimension: dimension.clone(),
+                        cell: Cell::default(),
+                    },
+                );
+            }
         }
     }
 
-    fn index_coordinate(&mut self, path: &[String], option: &str, dimension: &str) {
-        self.path_index
-            .entry(path.to_vec())
-            .or_default()
-            .insert((option.to_owned(), dimension.to_owned()));
+    fn index_coordinate(&mut self, path: &[Seg], option: &str, dimension: &str) {
+        if let Some(cell) = self.cell_mut(path, option, dimension) {
+            cell.indexed = true;
+        }
     }
 
     fn subtree(cell: &Cell) -> Natural {
         cell.evidence.natural().add(cell.child_messages)
     }
 
-    fn message_for(&self, key: &CellKey) -> Natural {
-        if key.path.is_empty() {
-            return Natural::default();
-        }
-        let Some(cell) = self.cells.get(key) else {
-            return Natural::default();
-        };
-        let likelihood = Self::subtree(cell);
-        let Some(like) = gaussian_from_natural(likelihood) else {
-            return Natural::default();
-        };
-        let depth = key.path.len() - 1;
-        let transition = self.process_variance(&key.dimension, depth);
-        let prior = cell.prior.unwrap_or(0.0);
-        natural_from_gaussian(Gaussian {
-            mean: like.mean - prior,
-            variance: like.variance + transition,
-        })
+    /// The message a cell at `path_len` sends upward (zero for the root).
+    fn message_for(&self, cell: &Cell, path_len: usize, dimension: &str) -> Natural {
+        message_of(
+            cell,
+            path_len,
+            dimension,
+            &self.default_process_variance,
+            &self.dimension_process_variance,
+        )
     }
 
-    fn recompute_up(&mut self, path: &[String], option: &str, dimension: &str) -> usize {
+    fn recompute_up(&mut self, path: &[Seg], option: &str, dimension: &str) -> usize {
         let mut updated = 0;
         for depth in (0..=path.len()).rev() {
             let prefix = &path[..depth];
-            let key = Self::key(prefix, option, dimension);
-            let previous = self
-                .cells
-                .get(&key)
-                .map(|cell| cell.message_to_parent)
-                .unwrap_or_default();
-            let next = self.message_for(&key);
-            if let Some(cell) = self.cells.get_mut(&key) {
+            let (previous, next) = match self.cell(prefix, option, dimension) {
+                Some(cell) => (cell.message_to_parent, self.message_for(cell, depth, dimension)),
+                None => (Natural::default(), Natural::default()),
+            };
+            if let Some(cell) = self.cell_mut(prefix, option, dimension) {
                 cell.message_to_parent = next;
             }
             updated += 1;
             if depth > 0 {
-                let parent_key = Self::key(&path[..depth - 1], option, dimension);
-                if let Some(parent) = self.cells.get_mut(&parent_key) {
+                if let Some(parent) = self.cell_mut(&path[..depth - 1], option, dimension) {
                     parent.child_messages = parent.child_messages.sub(previous).add(next);
                 }
             }
@@ -531,23 +794,54 @@ impl AddressedField {
     }
 
     fn rebuild_messages(&mut self) {
-        for cell in self.cells.values_mut() {
-            cell.child_messages = Natural::default();
-            cell.message_to_parent = Natural::default();
-        }
-        let keys: Vec<CellKey> = self.cells.keys().cloned().collect();
-        let mut keys = keys;
-        keys.sort_by(|left, right| right.path.len().cmp(&left.path.len()).then(left.cmp(right)));
-        for key in keys {
-            let next = self.message_for(&key);
-            if let Some(cell) = self.cells.get_mut(&key) {
-                cell.message_to_parent = next;
+        for node in self.nodes.values_mut() {
+            for entry in node {
+                entry.cell.child_messages = Natural::default();
+                entry.cell.message_to_parent = Natural::default();
             }
-            if !key.path.is_empty() {
-                let parent_key =
-                    Self::key(&key.path[..key.path.len() - 1], &key.option, &key.dimension);
-                if let Some(parent) = self.cells.get_mut(&parent_key) {
-                    parent.child_messages = parent.child_messages.add(next);
+        }
+        let max_len = self.nodes.keys().map(|key| key.len()).max().unwrap_or(0);
+        // Deepest layer first; within a layer in path order, so each parent sums
+        // its children in the same order as a sorted-key sweep.
+        for len in (0..=max_len).rev() {
+            let defaults = &self.default_process_variance;
+            let per_dimension = &self.dimension_process_variance;
+            let mut pending: Vec<ChildSums> = Vec::new();
+            let mut group: Option<ChildSums> = None;
+            for (path, node) in self.nodes.iter_mut().filter(|(path, _)| path.len() == len) {
+                for entry in node.iter_mut() {
+                    let next = message_of(&entry.cell, len, &entry.dimension, defaults, per_dimension);
+                    entry.cell.message_to_parent = next;
+                    if len == 0 {
+                        continue;
+                    }
+                    let parent = &path[..len - 1];
+                    if !group.as_ref().is_some_and(|(open, _)| open.as_slice() == parent) {
+                        if let Some(done) = group.take() {
+                            pending.push(done);
+                        }
+                        group = Some((parent.to_vec(), Vec::new()));
+                    }
+                    let sums = &mut group.as_mut().expect("group opened").1;
+                    match sums
+                        .iter_mut()
+                        .find(|(option, dimension, _)| *option == entry.option && *dimension == entry.dimension)
+                    {
+                        Some(sum) => sum.2 = sum.2.add(next),
+                        None => sums.push((
+                            entry.option.clone(),
+                            entry.dimension.clone(),
+                            Natural::default().add(next),
+                        )),
+                    }
+                }
+            }
+            pending.extend(group);
+            for (parent, sums) in pending {
+                for (option, dimension, sum) in sums {
+                    if let Some(cell) = self.cell_mut(&parent, &option, &dimension) {
+                        cell.child_messages = cell.child_messages.add(sum);
+                    }
                 }
             }
         }
@@ -555,7 +849,7 @@ impl AddressedField {
 
     fn set_prior(
         &mut self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         value: f64,
@@ -565,15 +859,16 @@ impl AddressedField {
         }
         self.ensure_path(path, option, dimension);
         self.index_coordinate(path, option, dimension);
-        let key = Self::key(path, option, dimension);
-        self.cells.get_mut(&key).expect("ensured cell").prior = Some(value);
+        self.cell_mut(path, option, dimension)
+            .expect("ensured cell")
+            .prior = Some(value);
         self.recompute_up(path, option, dimension);
         Ok(())
     }
 
     fn set_weight(
         &mut self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         value: f64,
@@ -583,28 +878,30 @@ impl AddressedField {
         }
         self.ensure_path(path, option, dimension);
         self.index_coordinate(path, option, dimension);
-        let key = Self::key(path, option, dimension);
-        self.cells.get_mut(&key).expect("ensured cell").weight = Some(value);
+        self.cell_mut(path, option, dimension)
+            .expect("ensured cell")
+            .weight = Some(value);
         Ok(())
     }
 
     fn set_gate(
         &mut self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         value: bool,
     ) -> Result<(), FieldError> {
         self.ensure_path(path, option, dimension);
         self.index_coordinate(path, option, dimension);
-        let key = Self::key(path, option, dimension);
-        self.cells.get_mut(&key).expect("ensured cell").gate = Some(value);
+        self.cell_mut(path, option, dimension)
+            .expect("ensured cell")
+            .gate = Some(value);
         Ok(())
     }
 
     fn merge_evidence(
         &mut self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         evidence: Evidence,
@@ -617,10 +914,8 @@ impl AddressedField {
         {
             return Err(FieldError::InvalidObservation);
         }
-        let key = Self::key(path, option, dimension);
         let target = self
-            .cells
-            .get(&key)
+            .cell(path, option, dimension)
             .map(|cell| cell.evidence)
             .unwrap_or_default();
         if !(target.precision + evidence.precision).is_finite()
@@ -630,8 +925,7 @@ impl AddressedField {
         }
         self.ensure_path(path, option, dimension);
         self.index_coordinate(path, option, dimension);
-        self.cells
-            .get_mut(&key)
+        self.cell_mut(path, option, dimension)
             .expect("ensured cell")
             .evidence
             .merge(evidence);
@@ -640,7 +934,7 @@ impl AddressedField {
 
     fn discount_evidence(
         &mut self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         factor: f64,
@@ -648,24 +942,16 @@ impl AddressedField {
         if !factor.is_finite() || !(0.0..=1.0).contains(&factor) {
             return Err(FieldError::InvalidDiscount);
         }
-        let key = Self::key(path, option, dimension);
         let precision_before = self
-            .cells
-            .get(&key)
+            .cell(path, option, dimension)
             .filter(|cell| cell.evidence.observations > 0)
             .map(|cell| cell.evidence.precision)
             .ok_or(FieldError::NoEvidence)?;
-        self.cells
-            .get_mut(&key)
-            .expect("checked evidence cell")
-            .evidence
-            .discount(factor);
-        let precision_after = self
-            .cells
-            .get(&key)
-            .expect("checked evidence cell")
-            .evidence
-            .precision;
+        let cell = self
+            .cell_mut(path, option, dimension)
+            .expect("checked evidence cell");
+        cell.evidence.discount(factor);
+        let precision_after = cell.evidence.precision;
         let updated_nodes = self.recompute_up(path, option, dimension);
         Ok(DiscountTrace {
             address: self.address_for_path(path),
@@ -683,45 +969,39 @@ impl AddressedField {
     /// current process-variance model while releasing descendant state.
     fn compact_subtree(
         &mut self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
     ) -> Result<CompactionTrace, FieldError> {
         if path.is_empty() {
             return Err(FieldError::RootCompaction);
         }
-        let target_key = Self::key(path, option, dimension);
         let message = self
-            .cells
-            .get(&target_key)
+            .cell(path, option, dimension)
             .map(|cell| cell.message_to_parent)
             .filter(|message| message.precision > 0.0)
             .ok_or(FieldError::NoEvidence)?;
 
-        let compacted_keys: Vec<_> = self
-            .cells
-            .keys()
-            .filter(|key| {
-                key.option == option && key.dimension == dimension && key.path.starts_with(path)
-            })
-            .cloned()
-            .collect();
-        let observations = compacted_keys.iter().fold(0_u64, |total, key| {
-            total
-                .saturating_add(
-                    self.cells
-                        .get(key)
-                        .map(|cell| cell.evidence.observations)
-                        .unwrap_or(0),
-                )
-                .min(MAX_SAFE_OBSERVATIONS)
-        });
+        let mut compacted: Vec<Box<[Seg]>> = Vec::new();
+        let mut observations = 0_u64;
+        for (indexed_path, node) in self
+            .nodes
+            .range::<[Seg], _>((Bound::Included(path), Bound::Unbounded))
+        {
+            if !indexed_path.starts_with(path) {
+                break;
+            }
+            if let Ok(at) = find(node, option, dimension) {
+                observations = observations
+                    .saturating_add(node[at].cell.evidence.observations)
+                    .min(MAX_SAFE_OBSERVATIONS);
+                compacted.push(indexed_path.clone());
+            }
+        }
 
         let parent_path = &path[..path.len() - 1];
-        let parent_key = Self::key(parent_path, option, dimension);
         let parent = self
-            .cells
-            .get_mut(&parent_key)
+            .cell_mut(parent_path, option, dimension)
             .expect("observed descendants have an ensured parent");
         if !(parent.evidence.precision + message.precision).is_finite()
             || !(parent.evidence.information + message.information).is_finite()
@@ -735,22 +1015,32 @@ impl AddressedField {
             observations,
         });
 
-        for key in &compacted_keys {
-            self.cells.remove(key);
-        }
-        for (indexed_path, entries) in &mut self.path_index {
-            if indexed_path.starts_with(path) {
-                entries.remove(&(option.to_owned(), dimension.to_owned()));
+        for indexed_path in &compacted {
+            let node = self
+                .nodes
+                .get_mut(&**indexed_path)
+                .expect("compacted node exists");
+            if let Ok(at) = find(node, option, dimension) {
+                node.remove(at);
+            }
+            if node.is_empty() {
+                self.nodes.remove(&**indexed_path);
             }
         }
-        self.path_index.retain(|_, entries| !entries.is_empty());
-        for ((indexed_path, indexed_option), dimensions) in &mut self.state_dimensions {
-            if indexed_option == option && indexed_path.starts_with(path) {
-                dimensions.remove(dimension);
+        // Release interned strings only the removed paths still referenced.
+        let mut released: Vec<Seg> = compacted
+            .iter()
+            .flat_map(|indexed_path| indexed_path.iter().cloned())
+            .collect();
+        let removed_cells = compacted.len();
+        drop(compacted);
+        released.sort_unstable();
+        released.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        for segment in released {
+            if Arc::strong_count(&segment) == 2 {
+                self.interner.0.remove(&segment);
             }
         }
-        self.state_dimensions
-            .retain(|_, dimensions| !dimensions.is_empty());
         self.index_coordinate(parent_path, option, dimension);
         self.process_variance_frozen = true;
         let updated_nodes = self.recompute_up(parent_path, option, dimension);
@@ -761,29 +1051,28 @@ impl AddressedField {
             option: option.to_owned(),
             dimension: dimension.to_owned(),
             observations,
-            removed_cells: compacted_keys.len(),
+            removed_cells,
             updated_nodes,
         })
     }
 
     fn posterior_path(
         &self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         work: &mut ResolveWork,
-    ) -> Vec<ResidualTrace> {
-        let root_key = Self::key(&[], option, dimension);
+    ) -> Vec<ResidualSample> {
         work.parameter_lookups += 1;
-        let root_cell = self.cells.get(&root_key);
+        let root_cell = self.cell(&[], option, dimension);
         let root_prior = root_cell.and_then(|cell| cell.prior).unwrap_or(0.0);
         let mut external = Gaussian {
             mean: root_prior,
             variance: self.root_process_variance(dimension),
         };
         let mut posterior = combine(external, root_cell.map(Self::subtree).unwrap_or_default());
-        let mut traces = vec![ResidualTrace {
-            address: Address::new(),
+        let mut traces = Vec::with_capacity(path.len() + 1);
+        traces.push(ResidualSample {
             posterior_mean: posterior.mean,
             posterior_variance: posterior.variance,
             residual_mean: posterior.mean,
@@ -791,14 +1080,12 @@ impl AddressedField {
             observations: root_cell
                 .map(|cell| cell.evidence.observations)
                 .unwrap_or(0),
-        }];
+        });
 
         for depth in 0..path.len() {
-            let parent_key = Self::key(&path[..depth], option, dimension);
-            let child_key = Self::key(&path[..=depth], option, dimension);
             work.parameter_lookups += 2;
-            let parent_cell = self.cells.get(&parent_key);
-            let child_cell = self.cells.get(&child_key);
+            let parent_cell = self.cell(&path[..depth], option, dimension);
+            let child_cell = self.cell(&path[..=depth], option, dimension);
             let selected_message = child_cell
                 .map(|cell| cell.message_to_parent)
                 .unwrap_or_default();
@@ -813,8 +1100,7 @@ impl AddressedField {
             };
             let previous_mean = posterior.mean;
             posterior = combine(external, child_cell.map(Self::subtree).unwrap_or_default());
-            traces.push(ResidualTrace {
-                address: self.address_for_path(&path[..=depth]),
+            traces.push(ResidualSample {
                 posterior_mean: posterior.mean,
                 posterior_variance: posterior.variance,
                 residual_mean: posterior.mean - previous_mean,
@@ -829,43 +1115,49 @@ impl AddressedField {
 
     fn candidates_on_path(
         &self,
-        path: &[String],
+        path: &[Seg],
         work: &mut ResolveWork,
-    ) -> BTreeMap<String, BTreeSet<String>> {
-        let mut candidates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    ) -> BTreeMap<Seg, BTreeSet<Seg>> {
+        let mut candidates: BTreeMap<Seg, BTreeSet<Seg>> = BTreeMap::new();
         for depth in 0..=path.len() {
             work.address_nodes += 1;
-            let prefix = &path[..depth];
-            let Some(entries) = self.path_index.get(prefix) else {
+            let Some(node) = self.nodes.get(&path[..depth]) else {
                 continue;
             };
-            work.stored_cells_visited += entries.len();
-            for (option, dimension) in entries {
-                if option != SHARED {
+            for entry in node.iter().filter(|entry| entry.cell.indexed) {
+                work.stored_cells_visited += 1;
+                if &*entry.option != SHARED {
                     candidates
-                        .entry(option.clone())
+                        .entry(entry.option.clone())
                         .or_default()
-                        .insert(dimension.clone());
+                        .insert(entry.dimension.clone());
                 }
             }
         }
-        let options: Vec<String> = candidates.keys().cloned().collect();
-        for depth in 0..=path.len() {
-            let prefix = path[..depth].to_vec();
-            for option in &options {
-                work.parameter_lookups += 1;
-                if let Some(dimensions) =
-                    self.state_dimensions.get(&(prefix.clone(), option.clone()))
-                {
-                    work.stored_cells_visited += dimensions.len();
-                    candidates
-                        .entry(option.clone())
-                        .or_default()
-                        .extend(dimensions.iter().cloned());
-                }
-            }
-        }
+        self.extend_with_state(path, &mut candidates, work);
         candidates
+    }
+
+    /// Add every stored dimension of each candidate option along the path.
+    fn extend_with_state(
+        &self,
+        path: &[Seg],
+        candidates: &mut BTreeMap<Seg, BTreeSet<Seg>>,
+        work: &mut ResolveWork,
+    ) {
+        for depth in 0..=path.len() {
+            let node = self.nodes.get(&path[..depth]);
+            for (option, target) in candidates.iter_mut() {
+                work.parameter_lookups += 1;
+                let Some(node) = node else { continue };
+                let run = option_run(node, option);
+                if run.is_empty() {
+                    continue;
+                }
+                work.stored_cells_visited += run.len();
+                target.extend(run.iter().map(|entry| entry.dimension.clone()));
+            }
+        }
     }
 
     /// Discover only explicitly allowed candidates without scanning unrelated
@@ -873,54 +1165,42 @@ impl AddressedField {
     /// addressed decision; it does not manufacture an absent candidate.
     fn candidates_among(
         &self,
-        path: &[String],
+        path: &[Seg],
         options: &BTreeSet<String>,
         work: &mut ResolveWork,
-    ) -> BTreeMap<String, BTreeSet<String>> {
-        let mut candidates: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    ) -> BTreeMap<Seg, BTreeSet<Seg>> {
+        let mut candidates: BTreeMap<Seg, BTreeSet<Seg>> = BTreeMap::new();
         for depth in 0..=path.len() {
             work.address_nodes += 1;
-            let prefix = path[..depth].to_vec();
-            let Some(bucket) = self.path_index.get(&prefix) else {
+            let Some(node) = self.nodes.get(&path[..depth]) else {
                 continue;
             };
+            if !node.iter().any(|entry| entry.cell.indexed) {
+                continue;
+            }
             for option in options {
                 work.parameter_lookups += 1;
-                let Some(dimensions) = self.state_dimensions.get(&(prefix.clone(), option.clone()))
-                else {
-                    continue;
-                };
-                for dimension in dimensions {
+                let run = option_run(node, option);
+                for entry in run {
                     work.parameter_lookups += 1;
-                    if !bucket.contains(&(option.clone(), dimension.clone())) {
+                    if !entry.cell.indexed {
                         continue;
                     }
                     work.stored_cells_visited += 1;
                     candidates
-                        .entry(option.clone())
+                        .entry(entry.option.clone())
                         .or_default()
-                        .insert(dimension.clone());
+                        .insert(entry.dimension.clone());
                 }
             }
         }
-        for depth in 0..=path.len() {
-            let prefix = path[..depth].to_vec();
-            for (option, target) in &mut candidates {
-                work.parameter_lookups += 1;
-                let Some(dimensions) = self.state_dimensions.get(&(prefix.clone(), option.clone()))
-                else {
-                    continue;
-                };
-                work.stored_cells_visited += dimensions.len();
-                target.extend(dimensions.iter().cloned());
-            }
-        }
+        self.extend_with_state(path, &mut candidates, work);
         candidates
     }
 
     fn weight_on_path(
         &self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         work: &mut ResolveWork,
@@ -930,8 +1210,10 @@ impl AddressedField {
         for depth in 0..=path.len() {
             for candidate in [SHARED, option] {
                 work.parameter_lookups += 1;
-                let key = Self::key(&path[..depth], candidate, dimension);
-                if let Some(weight) = self.cells.get(&key).and_then(|cell| cell.weight) {
+                if let Some(weight) = self
+                    .cell(&path[..depth], candidate, dimension)
+                    .and_then(|cell| cell.weight)
+                {
                     sum += weight;
                     found = true;
                 }
@@ -946,15 +1228,18 @@ impl AddressedField {
 
     fn gate_on_path(
         &self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         work: &mut ResolveWork,
     ) -> bool {
         for depth in 0..=path.len() {
             work.parameter_lookups += 1;
-            let key = Self::key(&path[..depth], option, dimension);
-            if self.cells.get(&key).and_then(|cell| cell.gate) == Some(false) {
+            if self
+                .cell(&path[..depth], option, dimension)
+                .and_then(|cell| cell.gate)
+                == Some(false)
+            {
                 return false;
             }
         }
@@ -963,15 +1248,14 @@ impl AddressedField {
 
     fn numeric_on_path(
         &self,
-        path: &[String],
+        path: &[Seg],
         option: &str,
         dimension: &str,
         work: &mut ResolveWork,
     ) -> bool {
         for depth in 0..=path.len() {
             work.parameter_lookups += 1;
-            let key = Self::key(&path[..depth], option, dimension);
-            if self.cells.get(&key).is_some_and(|cell| {
+            if self.cell(&path[..depth], option, dimension).is_some_and(|cell| {
                 cell.prior.is_some()
                     || cell.evidence.precision > 0.0
                     || cell.evidence.observations > 0
@@ -985,30 +1269,30 @@ impl AddressedField {
 
     fn decide_candidates(
         &self,
-        path: &[String],
+        path: Vec<Seg>,
         policy: DecisionPolicy,
-        candidates: BTreeMap<String, BTreeSet<String>>,
+        candidates: BTreeMap<Seg, BTreeSet<Seg>>,
         mut work: ResolveWork,
-    ) -> FieldDecision {
+    ) -> CompactDecision {
         let temperature = if policy.temperature.is_finite() {
             policy.temperature.max(0.0)
         } else {
             0.0
         };
         let policy = DecisionPolicy { temperature };
-        let mut alternatives = Vec::new();
+        let mut alternatives = Vec::with_capacity(candidates.len());
         for (option, dimensions) in candidates {
             let mut viable = true;
             let mut expected_score = 0.0;
             let mut score_variance = 0.0;
-            let mut traces = Vec::new();
+            let mut traces = Vec::with_capacity(dimensions.len());
             for dimension in dimensions {
-                if !self.gate_on_path(path, &option, &dimension, &mut work) {
+                if !self.gate_on_path(&path, &option, &dimension, &mut work) {
                     viable = false;
                 }
-                let numeric = self.numeric_on_path(path, &option, &dimension, &mut work);
+                let numeric = self.numeric_on_path(&path, &option, &dimension, &mut work);
                 let contributions = if numeric {
-                    self.posterior_path(path, &option, &dimension, &mut work)
+                    self.posterior_path(&path, &option, &dimension, &mut work)
                 } else {
                     Vec::new()
                 };
@@ -1017,14 +1301,14 @@ impl AddressedField {
                     .map(|trace| (trace.posterior_mean, trace.posterior_variance))
                     .unwrap_or((0.0, 0.0));
                 let weight = if numeric {
-                    self.weight_on_path(path, &option, &dimension, &mut work)
+                    self.weight_on_path(&path, &option, &dimension, &mut work)
                 } else {
                     0.0
                 };
                 let contribution = mean * weight;
                 expected_score += contribution;
                 score_variance += variance * weight * weight;
-                traces.push(FieldDimensionTrace {
+                traces.push(DimensionSample {
                     dimension,
                     mean,
                     variance,
@@ -1034,7 +1318,7 @@ impl AddressedField {
                 });
             }
             let decision_score = expected_score - temperature * score_variance.sqrt();
-            alternatives.push(FieldResolvedOption {
+            alternatives.push(OptionSample {
                 option,
                 viable,
                 expected_score,
@@ -1051,12 +1335,41 @@ impl AddressedField {
                 .then_with(|| left.option.cmp(&right.option))
         });
         work.ranked_options = alternatives.len();
-        FieldDecision {
-            address: self.address_for_path(path),
+        CompactDecision {
+            path,
             policy,
             alternatives,
             work,
         }
+    }
+
+    /// Decide without materialising address maps; see [`CompactDecision`].
+    pub fn decide_compact(
+        &self,
+        input: &Address,
+        policy: DecisionPolicy,
+    ) -> Result<CompactDecision, FieldError> {
+        let path = self.path(input)?;
+        let mut work = ResolveWork::default();
+        let candidates = self.candidates_on_path(&path, &mut work);
+        Ok(self.decide_candidates(path, policy, candidates, work))
+    }
+
+    /// Compact form of [`AddressedField::decide_among`].
+    pub fn decide_among_compact<S: AsRef<str>>(
+        &self,
+        input: &Address,
+        options: impl IntoIterator<Item = S>,
+        policy: DecisionPolicy,
+    ) -> Result<CompactDecision, FieldError> {
+        let path = self.path(input)?;
+        let options = options
+            .into_iter()
+            .map(|option| option.as_ref().to_owned())
+            .collect::<BTreeSet<_>>();
+        let mut work = ResolveWork::default();
+        let candidates = self.candidates_among(&path, &options, &mut work);
+        Ok(self.decide_candidates(path, policy, candidates, work))
     }
 
     pub fn decide(
@@ -1064,10 +1377,7 @@ impl AddressedField {
         input: &Address,
         policy: DecisionPolicy,
     ) -> Result<FieldDecision, FieldError> {
-        let path = self.path(input)?;
-        let mut work = ResolveWork::default();
-        let candidates = self.candidates_on_path(&path, &mut work);
-        Ok(self.decide_candidates(&path, policy, candidates, work))
+        Ok(self.decide_compact(input, policy)?.into_decision(self))
     }
 
     /// Resolve only options allowed by the current host/product configuration.
@@ -1077,14 +1387,9 @@ impl AddressedField {
         options: impl IntoIterator<Item = S>,
         policy: DecisionPolicy,
     ) -> Result<FieldDecision, FieldError> {
-        let path = self.path(input)?;
-        let options = options
-            .into_iter()
-            .map(|option| option.as_ref().to_owned())
-            .collect::<BTreeSet<_>>();
-        let mut work = ResolveWork::default();
-        let candidates = self.candidates_among(&path, &options, &mut work);
-        Ok(self.decide_candidates(&path, policy, candidates, work))
+        Ok(self
+            .decide_among_compact(input, options, policy)?
+            .into_decision(self))
     }
 
     pub fn resolve(
@@ -1093,11 +1398,11 @@ impl AddressedField {
         policy: DecisionPolicy,
     ) -> Result<Vec<String>, FieldError> {
         Ok(self
-            .decide(input, policy)?
+            .decide_compact(input, policy)?
             .alternatives
             .into_iter()
             .filter(|candidate| candidate.viable)
-            .map(|candidate| candidate.option)
+            .map(|candidate| candidate.option.to_string())
             .collect())
     }
 
@@ -1114,22 +1419,20 @@ impl AddressedField {
     }
 
     pub fn cells(&self) -> Vec<JsonFieldCell> {
-        self.cells
+        self.nodes
             .iter()
-            .filter(|(_, cell)| {
-                cell.prior.is_some()
-                    || cell.weight.is_some()
-                    || cell.gate.is_some()
-                    || !is_empty_evidence(&cell.evidence)
-            })
-            .map(|(key, cell)| JsonFieldCell {
-                address: self.address_for_path(&key.path),
-                option: key.option.clone(),
-                dimension: key.dimension.clone(),
-                prior: cell.prior,
-                weight: cell.weight,
-                gate: cell.gate,
-                evidence: cell.evidence,
+            .flat_map(|(path, node)| {
+                node.iter()
+                    .filter(|entry| is_explicit(&entry.cell))
+                    .map(move |entry| JsonFieldCell {
+                        address: self.address_for_path(path),
+                        option: entry.option.to_string(),
+                        dimension: entry.dimension.to_string(),
+                        prior: entry.cell.prior,
+                        weight: entry.cell.weight,
+                        gate: entry.cell.gate,
+                        evidence: entry.cell.evidence,
+                    })
             })
             .collect()
     }
@@ -1137,7 +1440,7 @@ impl AddressedField {
     /// Number of materialized internal parameter nodes, including zero-state
     /// prefixes required by cached message passing.
     pub fn stored_cell_count(&self) -> usize {
-        self.cells.len()
+        self.nodes.values().map(Vec::len).sum()
     }
 
     /// Exact compressed Gaussian message this addressed subtree sends upward.
@@ -1152,13 +1455,67 @@ impl AddressedField {
             return Err(FieldError::AddressTooShallow);
         }
         Ok(self
-            .cells
-            .get(&Self::key(&path, option, dimension))
+            .cell(&path, option, dimension)
             .map(|cell| cell.message_to_parent)
             .unwrap_or_default())
     }
 
+    /// Byte-identical to serialising [`AddressedField::cells`], but streams the
+    /// cells instead of materialising an address map for every one.
     pub fn to_json(&self) -> String {
+        struct AddressRef<'a> {
+            layers: &'a [String],
+            path: &'a [Seg],
+        }
+        impl Serialize for AddressRef<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                // `Address` is a BTreeMap: keys come out sorted by layer name.
+                let mut pairs: Vec<(&str, &str)> = self
+                    .layers
+                    .iter()
+                    .zip(self.path)
+                    .map(|(layer, value)| (layer.as_str(), &**value))
+                    .collect();
+                pairs.sort_unstable_by(|left, right| left.0.cmp(right.0));
+                serializer.collect_map(pairs)
+            }
+        }
+        #[derive(Serialize)]
+        struct CellRef<'a> {
+            address: AddressRef<'a>,
+            option: &'a str,
+            dimension: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            prior: Option<f64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            weight: Option<f64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            gate: Option<bool>,
+            #[serde(skip_serializing_if = "is_empty_evidence")]
+            evidence: Evidence,
+        }
+        struct CellsRef<'a>(&'a AddressedField);
+        impl Serialize for CellsRef<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let field = self.0;
+                serializer.collect_seq(field.nodes.iter().flat_map(|(path, node)| {
+                    node.iter()
+                        .filter(|entry| is_explicit(&entry.cell))
+                        .map(move |entry| CellRef {
+                            address: AddressRef {
+                                layers: &field.layers,
+                                path,
+                            },
+                            option: &entry.option,
+                            dimension: &entry.dimension,
+                            prior: entry.cell.prior,
+                            weight: entry.cell.weight,
+                            gate: entry.cell.gate,
+                            evidence: entry.cell.evidence,
+                        })
+                }))
+            }
+        }
         #[derive(Serialize)]
         struct Snapshot<'a> {
             layers: &'a [String],
@@ -1167,7 +1524,7 @@ impl AddressedField {
             dimension_root_process_variance: &'a BTreeMap<String, f64>,
             dimension_process_variance: &'a BTreeMap<String, Vec<f64>>,
             process_variance_frozen: bool,
-            cells: Vec<JsonFieldCell>,
+            cells: CellsRef<'a>,
         }
         serde_json::to_string(&Snapshot {
             layers: &self.layers,
@@ -1176,12 +1533,51 @@ impl AddressedField {
             dimension_root_process_variance: &self.dimension_root_process_variance,
             dimension_process_variance: &self.dimension_process_variance,
             process_variance_frozen: self.process_variance_frozen,
-            cells: self.cells(),
+            cells: CellsRef(self),
         })
         .expect("field snapshots contain only serializable state")
     }
 
     pub fn from_json(snapshot: &str) -> Option<Self> {
+        /// An address read as ordered pairs (no per-cell map); a repeated key
+        /// keeps its last value, as the map form would.
+        struct PairAddress(Vec<(String, String)>);
+        impl<'de> Deserialize<'de> for PairAddress {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Visitor;
+                impl<'de> serde::de::Visitor<'de> for Visitor {
+                    type Value = PairAddress;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("an address map")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<PairAddress, A::Error> {
+                        let mut pairs = Vec::with_capacity(map.size_hint().unwrap_or(0).min(16));
+                        while let Some(pair) = map.next_entry::<String, String>()? {
+                            pairs.push(pair);
+                        }
+                        Ok(PairAddress(pairs))
+                    }
+                }
+                deserializer.deserialize_map(Visitor)
+            }
+        }
+        #[derive(Deserialize)]
+        struct LeanCell {
+            address: PairAddress,
+            option: String,
+            dimension: String,
+            #[serde(default)]
+            prior: Option<f64>,
+            #[serde(default)]
+            weight: Option<f64>,
+            #[serde(default)]
+            gate: Option<bool>,
+            #[serde(default)]
+            evidence: Evidence,
+        }
         #[derive(Deserialize)]
         struct Snapshot {
             layers: Vec<String>,
@@ -1194,7 +1590,7 @@ impl AddressedField {
             dimension_process_variance: BTreeMap<String, Vec<f64>>,
             #[serde(default)]
             process_variance_frozen: bool,
-            cells: Vec<JsonFieldCell>,
+            cells: Vec<LeanCell>,
         }
         let snapshot: Snapshot = serde_json::from_str(snapshot).ok()?;
         let unique_layers: BTreeSet<_> = snapshot.layers.iter().collect();
@@ -1226,9 +1622,17 @@ impl AddressedField {
         field.dimension_root_process_variance = snapshot.dimension_root_process_variance;
         field.dimension_process_variance = snapshot.dimension_process_variance;
         field.process_variance_frozen = snapshot.process_variance_frozen;
-        let mut seen = BTreeSet::new();
         for cell in snapshot.cells {
-            let path = field.path(&cell.address).ok()?;
+            let pairs = &cell.address.0;
+            let path = field
+                .path_with(pairs.iter().map(|(key, _)| key.as_str()), |layer| {
+                    pairs
+                        .iter()
+                        .rev()
+                        .find(|(key, _)| key == layer)
+                        .map(|(_, value)| value.as_str())
+                })
+                .ok()?;
             if cell.prior.is_some_and(|value| !value.is_finite())
                 || cell.weight.is_some_and(|value| !value.is_finite())
                 || !cell.evidence.precision.is_finite()
@@ -1239,13 +1643,15 @@ impl AddressedField {
             {
                 return None;
             }
-            let key = Self::key(&path, &cell.option, &cell.dimension);
-            if !seen.insert(key.clone()) {
+            if field
+                .cell(&path, &cell.option, &cell.dimension)
+                .is_some_and(|existing| existing.indexed)
+            {
                 return None;
             }
             field.ensure_path(&path, &cell.option, &cell.dimension);
             field.index_coordinate(&path, &cell.option, &cell.dimension);
-            let target = field.cells.get_mut(&key)?;
+            let target = field.cell_mut(&path, &cell.option, &cell.dimension)?;
             target.prior = cell.prior;
             target.weight = cell.weight;
             target.gate = cell.gate;
@@ -1265,7 +1671,7 @@ pub struct FieldWriter<'a> {
 }
 
 impl FieldWriter<'_> {
-    fn checked_path(&self, input: &Address) -> Result<Vec<String>, FieldError> {
+    fn checked_path(&self, input: &Address) -> Result<Vec<Seg>, FieldError> {
         let path = self.field.path(input)?;
         if let Some(floor) = self.floor {
             if path.is_empty() || path.len() - 1 < floor {
