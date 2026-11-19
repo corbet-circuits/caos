@@ -24,6 +24,21 @@ Sporewright may also contain pure helpers for normalization, budgets, freshness,
 trust, or scheduling when they operate only on explicit inputs. It does not decide
 which helper a product should use.
 
+## Runtime crates
+
+Effectful but domain-neutral machinery lives beside the pure core, never inside
+it: `sporewright-reconcile` (a declarative reconciler: manifest parsing, a SQLite
+store, a subprocess runner, an outbox with cursors, lineage events, a pressure
+reader) and its command line `sporewright-reconcile-cli`. It reaches the
+outside world only through traits (store, runner, clock, pressure reader), so a
+product can substitute each seam. The scheduling mathematics it uses stay pure in
+`sporewright::planner` and `sporewright::slack` and add no dependencies.
+
+What an item is worth, which sources exist and which outputs exist stay in the
+product. Declarations state structure only: no deadlines, TTLs, declared worth or
+declared cost; the next action is the one with the highest expected gain per
+measured cost.
+
 ## The product owns
 
 | Concern | Product decision |

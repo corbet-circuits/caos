@@ -20,6 +20,17 @@ No GPL/AGPL implementation code is included. The exact locked inventory is
 | `serde_json 1` (+ `itoa`, `memchr`, `zmij`) | MIT / Apache-2.0 |
 | `proc-macro2`, `quote`, `syn`, `unicode-ident` (build) | MIT / Apache-2.0 (+ Unicode-3.0 for `unicode-ident`) |
 
+## Rust (`crates/sporewright-reconcile`, `crates/sporewright-reconcile-cli`)
+
+| Crate | License |
+| --- | --- |
+| `rusqlite 0.32` (bundled `libsqlite3-sys`) | MIT; SQLite itself is public domain |
+| `toml 0.8` | MIT / Apache-2.0 |
+| `sha2 0.10` | MIT / Apache-2.0 |
+| `anyhow 1` | MIT / Apache-2.0 |
+| `clap 4` (CLI only) | MIT / Apache-2.0 |
+| `tempfile 3` (dev) | MIT / Apache-2.0 |
+
 ## TypeScript (`packages/sporewright`)
 
 | Package | License |

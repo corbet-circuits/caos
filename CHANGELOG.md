@@ -14,6 +14,15 @@ the pre-release most-specific-wins ownership model.
 
 ### Added
 
+- **`sporewright::planner` and `sporewright::slack`**: pure scheduling mathematics
+  (gain and lifetime estimators, Thompson-sampling selection, capacity-aware batch
+  selection, the idle-gate decision with an injectable `PressureReader`). No new
+  dependencies. Scheduling philosophy: no declared deadlines; the next action is
+  the one with the highest expected gain per measured cost.
+- **`sporewright-reconcile`** (runtime library) and **`sporewright-reconcile-cli`**:
+  a domain-neutral declarative reconciler with a TOML manifest, SQLite store,
+  subprocess runner, outbox with cursors, snapshot and OpenLineage events.
+
 - **`AddressedField`** in Rust and TypeScript: additive policy residuals,
   hierarchical Gaussian beliefs, hard gates, uncertainty-aware decisions,
   deterministic routing receipts, serialization, and structural work counters.

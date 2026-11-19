@@ -106,7 +106,7 @@ that keeps the `Engine` alive pays it once.
 
 ## Matching the simulation
 
-`tests/sim/mod.rs` ports the world of `scratch/sched-bench` (same generator and
+`tests/sim/mod.rs` ports the world of an offline scheduling study (same generator and
 seed: 200 sources, Zipf sizes, lognormal lifetimes, edits, births, scale 0.2)
 and drives this scheduler through its public API (`plan`, `execute_plan`). The
 dispatcher is the test's: it starts what the politeness constraint allows (a

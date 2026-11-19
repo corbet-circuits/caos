@@ -89,6 +89,14 @@ const decision = field.decide(local);
 if (typeof decision !== "string") decision.alternatives[0].option; // "careful"
 ```
 
+## Crates
+
+| Crate | Role | Dependencies |
+|---|---|---|
+| `crates/sporewright` | pure core: field, explore, schedule, `planner` (gain/cost scheduling maths), `slack` (idle gate) | `base64`, `serde`, `serde_json` |
+| `crates/sporewright-reconcile` | domain-neutral reconciler runtime: manifest, SQLite store, runner, outbox, lineage | `sporewright`, `rusqlite`, `toml`, `sha2`, `anyhow` |
+| `crates/sporewright-reconcile-cli` | the `sporewright-reconcile` command | `clap` |
+
 ## Build
 
 ```text
