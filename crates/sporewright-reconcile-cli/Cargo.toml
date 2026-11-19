@@ -1,0 +1,18 @@
+[package]
+name = "sporewright-reconcile-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Command line for sporewright-reconcile: plan, run-once, serve, status, outbox, snapshot."
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+publish = false
+repository = "https://github.com/corbet-foss/sporewright"
+
+[[bin]]
+name = "sporewright-reconcile"
+path = "src/main.rs"
+
+[dependencies]
+sporewright-reconcile = { path = "../sporewright-reconcile" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"

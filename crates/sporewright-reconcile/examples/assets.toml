@@ -1,0 +1,37 @@
+# Structure only : what exists, what depends on what, which
+# actions are possible. No deadlines, TTLs, worth, cost or classes: the
+# scheduler estimates gain and cost itself. The steps are shell stand-ins.
+
+[settings]
+max_concurrency = 2
+batch_size = 100
+step_timeout = "60s"
+backoff_base = "30s"
+
+# Measured capacity limits of the machine and its external resources. Steps
+# report spending against a named resource; nothing here is a per-asset promise.
+[capacity.units_per_day]
+neurons = 10000
+
+[[asset]]
+name = "entity_profile"
+version = "1"
+partition = { kind = "dynamic", key = "entity_id" }
+observes = true            # the step looks at the world, so a re-check is possible
+retries = 3
+step = { command = "sh", args = ["-c", 'cat >/dev/null; printf "{\"status\":\"ok\",\"output_uri\":\"mem://profile\",\"output_hash\":\"p1\",\"rows\":1,\"cost_units\":40,\"resource\":\"neurons\"}"'] }
+discover = { command = "sh", args = ["-c", 'cat >/dev/null; printf "{\"status\":\"ok\",\"new_keys\":[]}"'] }
+
+[[asset]]
+name = "roles_daily"
+deps = [{ asset = "entity_profile", mode = "all" }]
+partition = { kind = "time", window = "daily", start = "2026-11-01" }
+step = { command = "sh", args = ["-c", 'cat >/dev/null; printf "{\"status\":\"ok\",\"output_uri\":\"mem://roles\",\"output_hash\":\"r1\",\"rows\":10,\"cost_units\":0}"'] }
+
+# A slack-based job: no schedule. It becomes eligible when entity_profile
+# changes and starts when the machine has slack for a cpu-bound job.
+[[job]]
+name = "compact"
+deps = [{ asset = "entity_profile", mode = "order_only" }]
+need = "cpu"
+step = { command = "sh", args = ["-c", 'cat >/dev/null; printf "{\"status\":\"ok\",\"output_uri\":\"mem://compact\",\"output_hash\":\"c1\"}"'] }

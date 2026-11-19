@@ -1,0 +1,23 @@
+[package]
+name = "sporewright-reconcile"
+version = "0.1.0"
+edition = "2024"
+description = "Domain-neutral declarative reconciler runtime: manifest, SQLite store, runner, outbox and lineage around the pure Sporewright planner."
+license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
+publish = false
+repository = "https://github.com/corbet-foss/sporewright"
+readme = "README.md"
+keywords = ["scheduler", "reconciler", "orchestration", "sqlite"]
+categories = ["algorithms"]
+
+[dependencies]
+sporewright = { path = "../sporewright" }
+anyhow = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

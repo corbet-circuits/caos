@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/sporewright",
+    "crates/sporewright-reconcile",
+    "crates/sporewright-reconcile-cli",
 ]
 
 [profile.release]
