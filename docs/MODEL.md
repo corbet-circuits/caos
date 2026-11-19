@@ -171,7 +171,7 @@ At temperature zero, routing is deterministic exploitation. Higher temperature
 values make uncertain options competitive. A separate exploration budget says
 how many options may be executed and how much additional resource may be spent.
 For LLM routing this may intentionally authorize two or three model calls; for
-JobCache it normally distributes different tasks across execution classes.
+a crawler deployment it normally distributes different tasks across execution classes.
 
 A confidence bound alone does not guarantee that a previously poor option is
 ever sampled again: fixed evidence can keep it below the decision boundary.
@@ -256,7 +256,7 @@ Products own:
   gossip, authentication, and transport;
 - deciding which outcomes are valid evidence.
 
-JobCache may use a central orchestrator while CareerVector exchanges state among
+One host product may use a central orchestrator while another exchanges state among
 collaborative participants. Topology does not change the field algebra.
 
 ## 9. Failure modes this contract forbids

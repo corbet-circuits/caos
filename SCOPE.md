@@ -69,6 +69,6 @@ declare address and candidates
   -> update through the receipt's address
 ```
 
-Sporewright does not prescribe a central or peer-to-peer topology. JobCache can
+Sporewright does not prescribe a central or peer-to-peer topology. A crawler deployment can
 retain a central corpus and orchestrator; a collaborative application can exchange
 the same field facts through P2P links. The algebra is identical.

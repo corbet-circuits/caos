@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 /**
- * CareerVector LLM routing over an addressed Sporewright field.
+ * LLM routing over an addressed Sporewright field.
  *
  * Address:
  * `root → workspace → capability → stage → consumer → optional instance`

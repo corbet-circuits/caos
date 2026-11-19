@@ -221,7 +221,7 @@ export const PROVIDERS: Record<string, ProviderMeta> = {
     capability: 'search',
     envVar: 'SERPAPI_API_KEY',
     signupUrl: 'https://serpapi.com/manage-api-key',
-    description: 'Job search aggregator for Radar. 250 free searches/month.',
+    description: 'Job search aggregator for a crawler deployment. 250 free searches/month.',
   },
   deepl: {
     name: 'DeepL',

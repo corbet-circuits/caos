@@ -186,11 +186,11 @@
     ]
   },
   {
-    "name": "radar_scraping_scrape_capability",
-    "description": "RADAR stage, 'scraping' consumer, 'scrape' capability — the non-chat service path. The PIPELINE_STAGES radar seed resolves in declared order; reading the 'scrape' capability only.",
+    "name": "scraping_stage_scrape_capability",
+    "description": "Scraping-pipeline stage, 'scraping' consumer, 'scrape' capability — the non-chat service path. The pipeline-stage seed resolves in declared order; reading the 'scrape' capability only.",
     "input": {
       "chains": {
-        "radar": {
+        "scrape_stage": {
           "scrape": [
             {
               "provider": "tinyfish",
@@ -207,7 +207,7 @@
           ]
         }
       },
-      "stageId": "radar",
+      "stageId": "scrape_stage",
       "consumerId": "scraping",
       "capability": "scrape"
     },

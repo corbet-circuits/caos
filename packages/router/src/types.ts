@@ -38,7 +38,7 @@ export interface ChainConfig {
     keyUsage?: Record<string, ProviderKeyUsage>;
     /** chainKey -> capability -> ChainSlot[] */
     chains: Record<string, ChainValue>;
-    /** Optional learned field supplied by the CareerVector tensor host. */
+    /** Optional learned field supplied by the tensor host. */
     routingState?: {
         tensorRevision: string;
         snapshot: string;

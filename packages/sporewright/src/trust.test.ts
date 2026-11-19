@@ -20,8 +20,8 @@ import {
   updatePairTrust,
 } from "./index";
 
-// These golden values are the EXACT numbers the live jobcache pairwise model produced
-// (fact-tree.ts, pre-relocate). They are the behaviour-preservation contract for the
+// These golden values are the EXACT numbers the earlier pairwise model produced
+// (pre-relocate). They are the behaviour-preservation contract for the
 // relocate: any drift here means the relocated math diverged from the source.
 
 test("constants are the verbatim live values", () => {

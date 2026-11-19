@@ -12,8 +12,8 @@
 //! use sporewright::field::{address, AddressedField, DecisionPolicy};
 //!
 //! let mut field = AddressedField::new(["system", "environment"]);
-//! let root = address([("system", "careervector")]);
-//! let browser = address([("system", "careervector"), ("environment", "browser")]);
+//! let root = address([("system", "example-app")]);
+//! let browser = address([("system", "example-app"), ("environment", "browser")]);
 //! let mut writer = field.writer("system").unwrap();
 //! writer.set_prior(&root, "fast", "cost", 1.0).unwrap();
 //! writer.set_prior(&root, "careful", "cost", 2.0).unwrap();

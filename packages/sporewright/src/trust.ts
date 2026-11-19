@@ -8,9 +8,9 @@
  * roll-up / reduce, so it does not belong on the Rust-twinned, golden-vector-locked
  * `Tensor` class. It lives here as free functions.
  *
- * The math is relocated VERBATIM from `jobcache/shared/src/fact-tree.ts` (the live
- * pairwise model, jobcache 2026-06). Numbers are byte-identical to that source — the
- * adapter (fact-tree.ts) keeps every DB read/write and delegates the arithmetic here.
+ * The math is relocated VERBATIM from an earlier pairwise model implementation. Numbers
+ * are byte-identical to that implementation — the
+ * host adapter keeps every DB read/write and delegates the arithmetic here.
  * The DB stays the authority on the persisted value (same contract as `Tensor`: the
  * package exposes math only; the DB versions the write).
  */

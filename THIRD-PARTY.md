@@ -52,6 +52,6 @@ account or subscription.
 ## Relocated own code (not third-party)
 
 `packages/sporewright/src/trust.ts` documents a relocation of Julian Corbet's
-own pairwise trust arithmetic from the jobcache `fact-tree.ts` adapter. Same
+own pairwise trust arithmetic from an earlier private application adapter. Same
 author, no third-party grant involved; the numbers are pinned by
 `packages/sporewright/src/trust.test.ts`.
