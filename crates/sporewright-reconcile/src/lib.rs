@@ -2,7 +2,7 @@
 //! sporewright-reconcile: a lean, domain-neutral declarative reconciler.
 //!
 //! The pure scheduling mathematics live in `sporewright::planner` and
-//! `sporewright::slack`; this crate adds the effectful machinery around them
+//! `sporewright::idle`; this crate adds the effectful machinery around them
 //! (manifest, store, runner, index, lineage, pressure reader), each behind a
 //! trait where a product or a test may substitute it. It knows no product:
 //! what an item is worth, which sources exist and which outputs exist stay in

@@ -13,10 +13,10 @@ use crate::store::{StepOutput, Store};
 use crate::util::{date_key, now_secs, parse_date, sha_hex};
 use anyhow::Result;
 use serde::Serialize;
+use sporewright::idle::{Gate, PressureReader};
 use sporewright::planner::{
     self, BatchCapacity, GroupRate, LifeStats, LifeTable, SECS_PER_DAY, Sampler, Scored, SeededRng,
 };
-use sporewright::slack::{Gate, PressureReader};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard, mpsc};
@@ -125,9 +125,9 @@ pub struct Plan {
     pub runnable_total: usize,
     /// Candidates held back because a capacity limit (units per day) is used up.
     pub capacity_held: usize,
-    /// Runnable jobs held back for lack of slack.
-    pub slack_held: usize,
-    /// Jobs that are runnable but waiting for slack (their wait starts now).
+    /// Runnable jobs held back for lack of idle capacity.
+    pub idle_held: usize,
+    /// Jobs that are runnable but waiting for idle capacity (their wait starts now).
     pub jobs_waiting: Vec<String>,
     /// Horizon used, in days (diagnostics).
     pub horizon_days: f64,
@@ -143,7 +143,7 @@ pub struct Summary {
     pub unchanged: usize,
     pub failed: usize,
     pub capacity_held: usize,
-    pub slack_held: usize,
+    pub idle_held: usize,
     pub rechecks: usize,
     /// Items a step reported gone (they stop being scheduled).
     pub gone: usize,
@@ -284,7 +284,7 @@ impl Engine {
         self
     }
 
-    /// Replace the pressure source of the slack gate (tests).
+    /// Replace the pressure source of the idle gate (tests).
     pub fn with_pressure(mut self, p: impl PressureReader + 'static) -> Self {
         self.pressure = Box::new(p);
         self
@@ -694,7 +694,7 @@ impl Engine {
         let horizon = planner::horizon_days(cfg, known, cap_day);
         plan.horizon_days = horizon;
         let time_cap = self.manifest.settings.max_concurrency.max(1) as f64 * SECS_PER_DAY;
-        let gate = Gate::sample(&self.manifest.slack, self.pressure.as_ref());
+        let gate = Gate::sample(&self.manifest.idle, self.pressure.as_ref());
         let prior = planner::prior_hazards(cfg);
 
         // Cost of an asset's action: measured (EMA) or the neutral prior.
@@ -793,7 +793,7 @@ impl Engine {
                         }
                         plan.runnable_total += 1;
                         if !gate_ok {
-                            plan.slack_held += 1;
+                            plan.idle_held += 1;
                             if !waiting.contains(&a.name) {
                                 waiting.push(a.name.clone());
                             }
@@ -853,7 +853,7 @@ impl Engine {
                     }
                     plan.runnable_total += 1;
                     if !gate_ok {
-                        plan.slack_held += 1;
+                        plan.idle_held += 1;
                         if !waiting.contains(&a.name) {
                             waiting.push(a.name.clone());
                         }
@@ -1070,7 +1070,7 @@ impl Engine {
             let limit = st.batch_size.min(st.max_runs_per_pass - sum.planned).max(1);
             let plan = self.plan_done(self.now(), limit, &done)?;
             sum.capacity_held = plan.capacity_held;
-            sum.slack_held = plan.slack_held;
+            sum.idle_held = plan.idle_held;
             for j in &plan.jobs_waiting {
                 self.store.mark_job_waiting(j, self.now())?;
             }

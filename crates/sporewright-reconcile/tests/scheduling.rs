@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! Scheduling behaviour : gain per cost, capacity, discovery,
-//! slack jobs. Fixtures only: in-memory SQLite, closure steps, a fixed clock.
+//! idle jobs. Fixtures only: in-memory SQLite, closure steps, a fixed clock.
 
 use rusqlite::params;
+use sporewright::idle::{FixedPressure, Psi};
 use sporewright::planner::{Gamma, MeanSampler, Sampler};
-use sporewright::slack::{FixedPressure, Psi};
 use sporewright_reconcile::engine::{Action, Engine};
 use sporewright_reconcile::manifest::Manifest;
 use sporewright_reconcile::runner::{FnRunner, StepFailure, StepTask};
@@ -388,7 +388,7 @@ step = { command = "true" }"#,
     assert!(s.capacity_held > 0);
 }
 
-// ---- slack jobs ------------------------------------------------------
+// ---- idle jobs ------------------------------------------------------
 
 const JOB: &str = r#"
 [settings]
@@ -415,19 +415,19 @@ fn pressure(cpu: f64) -> FixedPressure {
 }
 
 #[test]
-fn a_job_waits_for_slack_and_ages_in() {
+fn a_job_waits_for_idle_and_ages_in() {
     let (e, clock) = engine(JOB);
     let mut e = e.with_pressure(pressure(60.0));
     let s = e.run_once(&runner()).unwrap();
     assert_eq!(s.ok, 1, "only the data asset ran");
-    assert_eq!(s.slack_held, 1, "the job is held while the cpu is busy");
+    assert_eq!(s.idle_held, 1, "the job is held while the cpu is busy");
     // Still busy half an hour later: the wait has started but is not long enough.
     clock.store(t0() + 1800, Ordering::SeqCst);
     assert_eq!(e.run_once(&runner()).unwrap().ok, 0);
     // limit(w) = 20 * (1 + w / 3600) passes 60 for w > 7200 s: it cannot starve.
     clock.store(t0() + 7300, Ordering::SeqCst);
     let s = e.run_once(&runner()).unwrap();
-    assert_eq!((s.ok, s.slack_held), (1, 0));
+    assert_eq!((s.ok, s.idle_held), (1, 0));
     // Done: the job does not run again until its inputs change.
     clock.store(t0() + 9000, Ordering::SeqCst);
     assert_eq!(e.run_once(&runner()).unwrap().planned, 0);
@@ -438,5 +438,5 @@ fn a_job_starts_at_once_when_idle() {
     let (e, _) = engine(JOB);
     let mut e = e.with_pressure(pressure(1.0));
     let s = e.run_once(&runner()).unwrap();
-    assert_eq!((s.ok, s.slack_held), (2, 0));
+    assert_eq!((s.ok, s.idle_held), (2, 0));
 }

@@ -33,7 +33,7 @@ error. The scheduler estimates gain and cost itself.
 | `observes = true` (re-checking is a possible action) | (none; sensors) |
 | `discover = {step}` (a dynamic asset can be asked for new keys) | dynamic partitions sensor |
 | `deps` (`same_key`, `all`, `order_only`) | deps + partition mapping |
-| `[[job]]` + `need = cpu|memory|uplink` | a plain job, started when the machine has slack |
+| `[[job]]` + `need = cpu|memory|uplink` | a plain job, started when the machine has idle capacity |
 | `safety_floor` (optional, off by default; a bug guard, not a schedule) | (none) |
 | `[capacity.units_per_day]` (machine-level, not per asset) | (none; a resource pool) |
 
@@ -135,9 +135,9 @@ Within 1 point of freshness and 0.1 of coverage everywhere except fleet 3
 (-7.6 points freshness, gone detection 10% slower): with 3 egresses there is
 too little evidence per source to learn lifetimes within the run-in.
 
-Slack jobs (`sporewright::slack`, reader in `src/pressure.rs`): no schedule; they become eligible when their deps
+Idle jobs (`sporewright::idle`, reader in `src/pressure.rs`): no schedule; they become eligible when their deps
 change (or the version is bumped, or a backfill) and START when
-`/proc/pressure/{cpu,memory,io}` are under the thresholds in `[slack]`, which
+`/proc/pressure/{cpu,memory,io}` are under the thresholds in `[idle]`, which
 relax with waiting time so no job starves (limit = base * (1 + wait/aging)).
 An unreadable or unparsable pressure file counts as BUSY (the conservative reading);
 aging still starts the job. `io` pressure is a stand-in for uplink until a
@@ -175,7 +175,7 @@ around them, each seam a trait.
 | Module | Role | Where |
 |---|---|---|
 | `sporewright::planner` | pure estimators (gain, life table, Thompson sampler), capacity-aware batch selection | pure crate |
-| `sporewright::slack` | PSI parsing, `PressureReader` trait, slack gate | pure crate |
+| `sporewright::idle` | PSI parsing, `PressureReader` trait, idle gate | pure crate |
 | `manifest` | structure-only declarations, validation, topological order | this crate |
 | `index` | persistent in-memory item index, evidence for the model | this crate |
 | `engine` | fingerprints, classification, ranked plan, bounded execution | this crate |

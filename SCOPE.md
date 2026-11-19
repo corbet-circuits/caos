@@ -32,7 +32,7 @@ store, a subprocess runner, an outbox with cursors, lineage events, a pressure
 reader) and its command line `sporewright-reconcile-cli`. It reaches the
 outside world only through traits (store, runner, clock, pressure reader), so a
 product can substitute each seam. The scheduling mathematics it uses stay pure in
-`sporewright::planner` and `sporewright::slack` and add no dependencies.
+`sporewright::planner` and `sporewright::idle` and add no dependencies.
 
 What an item is worth, which sources exist and which outputs exist stay in the
 product. Declarations state structure only: no deadlines, TTLs, declared worth or

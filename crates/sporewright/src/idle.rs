@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
-//! Slack-based jobs: the few fixed one-off jobs (compaction, publishing, git
+//! Idle-gated jobs: the few fixed one-off jobs (compaction, publishing, git
 //! commit) have no schedule. A job states only what kind of resource it
-//! needs (a coarse enum) and starts when the system has slack for it,
+//! needs (a coarse enum) and starts when the system has idle capacity for it,
 //! measured from Linux pressure-stall information (PSI), not from a clock.
 //!
 //! Gate. A job needing `Need::Cpu` starts when `/proc/pressure/cpu`
@@ -95,7 +95,7 @@ impl PressureReader for FixedPressure {
 /// system settings of the machine, not properties of any job.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct SlackConfig {
+pub struct IdleConfig {
     pub cpu_some_max: f64,
     pub memory_some_max: f64,
     pub memory_full_max: f64,
@@ -104,9 +104,9 @@ pub struct SlackConfig {
     pub aging_secs: f64,
 }
 
-impl Default for SlackConfig {
+impl Default for IdleConfig {
     fn default() -> Self {
-        SlackConfig {
+        IdleConfig {
             cpu_some_max: 20.0,
             memory_some_max: 5.0,
             memory_full_max: 1.0,
@@ -118,14 +118,14 @@ impl Default for SlackConfig {
 
 /// A snapshot of the pressure at planning time (the files are read once).
 pub struct Gate<'a> {
-    cfg: &'a SlackConfig,
+    cfg: &'a IdleConfig,
     cpu: Option<Psi>,
     memory: Option<Psi>,
     io: Option<Psi>,
 }
 
 impl<'a> Gate<'a> {
-    pub fn sample(cfg: &'a SlackConfig, r: &dyn PressureReader) -> Gate<'a> {
+    pub fn sample(cfg: &'a IdleConfig, r: &dyn PressureReader) -> Gate<'a> {
         Gate {
             cfg,
             cpu: r.read(PressureFile::Cpu),
@@ -194,7 +194,7 @@ mod gate_tests {
 
     #[test]
     fn starts_below_the_thresholds_and_holds_above() {
-        let cfg = SlackConfig::default();
+        let cfg = IdleConfig::default();
         let idle = Gate::sample(&cfg, &table(1.0, 0.1, 0.0));
         assert!(idle.admit(Need::Cpu, 0.0));
         assert!(idle.admit(Need::Memory, 0.0));
@@ -210,7 +210,7 @@ mod gate_tests {
 
     #[test]
     fn waiting_relaxes_the_limit_so_a_job_cannot_starve() {
-        let cfg = SlackConfig::default();
+        let cfg = IdleConfig::default();
         let busy = Gate::sample(&cfg, &table(60.0, 0.0, 0.0));
         assert!(!busy.admit(Need::Cpu, 0.0));
         assert!(!busy.admit(Need::Cpu, cfg.aging_secs));
@@ -223,7 +223,7 @@ mod gate_tests {
 
     #[test]
     fn an_unreadable_file_means_busy_but_aging_still_starts_the_job() {
-        let cfg = SlackConfig::default();
+        let cfg = IdleConfig::default();
         let none = FixedPressure {
             cpu: None,
             memory: None,

@@ -14,7 +14,7 @@ the pre-release most-specific-wins ownership model.
 
 ### Added
 
-- **`sporewright::planner` and `sporewright::slack`**: pure scheduling mathematics
+- **`sporewright::planner` and `sporewright::idle`**: pure scheduling mathematics
   (gain and lifetime estimators, Thompson-sampling selection, capacity-aware batch
   selection, the idle-gate decision with an injectable `PressureReader`). No new
   dependencies. Scheduling philosophy: no declared deadlines; the next action is

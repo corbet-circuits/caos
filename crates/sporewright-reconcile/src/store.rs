@@ -741,7 +741,7 @@ impl Store {
         )?)
     }
 
-    /// When a runnable job started waiting for slack (set once, cleared on success).
+    /// When a runnable job started waiting for idle capacity (set once, cleared on success).
     pub fn job_wait_since(&self, asset: &str) -> Result<Option<i64>> {
         Ok(self
             .conn

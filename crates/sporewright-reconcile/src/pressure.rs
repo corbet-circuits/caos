@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only WITH LGPL-3.0-linking-exception
 //! The real pressure reader: Linux pressure-stall information from `/proc`.
-//! The pure gate logic and the `PressureReader` trait live in `sporewright::slack`.
+//! The pure gate logic and the `PressureReader` trait live in `sporewright::idle`.
 
-use sporewright::slack::{PressureFile, PressureReader, Psi, parse_psi};
+use sporewright::idle::{PressureFile, PressureReader, Psi, parse_psi};
 
 /// Reads `/proc/pressure/{cpu,memory,io}`; an unreadable file is `None`
 /// (the gate then reads it as busy).

@@ -28,8 +28,8 @@ deps = [{ asset = "entity_profile", mode = "all" }]
 partition = { kind = "time", window = "daily", start = "2026-11-01" }
 step = { command = "sh", args = ["-c", 'cat >/dev/null; printf "{\"status\":\"ok\",\"output_uri\":\"mem://roles\",\"output_hash\":\"r1\",\"rows\":10,\"cost_units\":0}"'] }
 
-# A slack-based job: no schedule. It becomes eligible when entity_profile
-# changes and starts when the machine has slack for a cpu-bound job.
+# A idle-gated job: no schedule. It becomes eligible when entity_profile
+# changes and starts when the machine has idle capacity for a cpu-bound job.
 [[job]]
 name = "compact"
 deps = [{ asset = "entity_profile", mode = "order_only" }]

@@ -249,7 +249,7 @@ fn print_plan(plan: &Plan, json: bool) {
             .collect();
         println!(
             "{}",
-            serde_json::json!({"runnable": plan.runnable_total, "capacity_held": plan.capacity_held, "slack_held": plan.slack_held, "horizon_days": plan.horizon_days, "items": items})
+            serde_json::json!({"runnable": plan.runnable_total, "capacity_held": plan.capacity_held, "idle_held": plan.idle_held, "horizon_days": plan.horizon_days, "items": items})
         );
         return;
     }
@@ -260,11 +260,11 @@ fn print_plan(plan: &Plan, json: bool) {
         );
     }
     println!(
-        "{} to build, {} listed, {} held by unit limits, {} held for slack, horizon {:.2} d",
+        "{} to build, {} listed, {} held by unit limits, {} held for idle, horizon {:.2} d",
         plan.runnable_total,
         plan.items.len(),
         plan.capacity_held,
-        plan.slack_held,
+        plan.idle_held,
         plan.horizon_days
     );
 }

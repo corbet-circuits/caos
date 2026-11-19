@@ -8,8 +8,8 @@
 use crate::util::{parse_date, parse_duration};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer};
+use sporewright::idle::{IdleConfig, Need};
 use sporewright::planner::SchedConfig;
-use sporewright::slack::{Need, SlackConfig};
 use std::collections::{HashMap, HashSet};
 
 fn de_dur<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
@@ -189,7 +189,7 @@ pub struct Asset {
     /// mechanism; a way to notice that the estimators are wrong.
     #[serde(default, deserialize_with = "de_dur_opt")]
     pub safety_floor: Option<i64>,
-    /// Set for `[[job]]`s: the resource the job needs (slack-gated).
+    /// Set for `[[job]]`s: the resource the job needs (idle-gated).
     #[serde(skip)]
     pub need: Option<Need>,
 }
@@ -197,9 +197,9 @@ fn d_version() -> String {
     "1".into()
 }
 
-/// A slack-based job: no schedule, no partitions. It becomes eligible when
+/// A idle-gated job: no schedule, no partitions. It becomes eligible when
 /// its inputs (deps) change, or its version is bumped, or it is backfilled;
-/// it STARTS when the machine has slack for its need.
+/// it STARTS when the machine has idle capacity for its need.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobDef {
@@ -241,7 +241,7 @@ struct Raw {
     #[serde(default)]
     scheduler: SchedConfig,
     #[serde(default)]
-    slack: SlackConfig,
+    idle: IdleConfig,
     #[serde(default, rename = "asset")]
     assets: Vec<Asset>,
     #[serde(default, rename = "job")]
@@ -253,7 +253,7 @@ pub struct Manifest {
     pub settings: Settings,
     pub capacity: Capacity,
     pub scheduler: SchedConfig,
-    pub slack: SlackConfig,
+    pub idle: IdleConfig,
     /// Assets, then jobs (a job is an unpartitioned asset with a `need`).
     pub assets: Vec<Asset>,
 }
@@ -353,7 +353,7 @@ impl Manifest {
             settings: raw.settings,
             capacity: raw.capacity,
             scheduler: raw.scheduler,
-            slack: raw.slack,
+            idle: raw.idle,
             assets,
         };
         m.validate()?;
