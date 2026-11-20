@@ -93,8 +93,8 @@ if (typeof decision !== "string") decision.alternatives[0].option; // "careful"
 
 | Crate | Role | Dependencies |
 |---|---|---|
-| `crates/sporewright` | pure core: field, explore, schedule, `planner` (gain/cost scheduling maths), `idle` (idle gate) | `base64`, `serde`, `serde_json` |
-| `crates/sporewright-reconcile` | domain-neutral reconciler runtime: manifest, SQLite store, runner, outbox, lineage | `sporewright`, `rusqlite`, `toml`, `sha2`, `anyhow` |
+| `crates/sporewright` | pure core: field, explore, schedule, `planner` (gain/cost scheduling maths), `idle` (idle gate, PSI-agnostic) | `base64`, `serde`, `serde_json` |
+| `crates/sporewright-reconcile` | domain-neutral reconciler runtime: manifest, SQLite store, runner, outbox, lineage; optional `psi` feature (default, Linux): the `/proc/pressure` idle reader | `sporewright`, `rusqlite`, `toml`, `sha2`, `anyhow` |
 | `crates/sporewright-reconcile-cli` | the `sporewright-reconcile` command | `clap` |
 
 ## Build

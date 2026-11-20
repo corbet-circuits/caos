@@ -14,6 +14,13 @@ the pre-release most-specific-wins ownership model.
 
 ### Added
 
+- **`psi` cargo feature** on `sporewright-reconcile` (default on, Linux only): the
+  `/proc/pressure` reader. Without it or on other OSes the idle gate uses
+  `sporewright::idle::UnknownPressure` (all readings unknown, counted as busy;
+  aging still admits jobs); `Engine::with_pressure` installs a custom source.
+  `ProcPressure::with_root` makes the path injectable; `Gate::is_blind` reports
+  a source-less gate.
+
 - **`sporewright::planner` and `sporewright::idle`**: pure scheduling mathematics
   (gain and lifetime estimators, Thompson-sampling selection, capacity-aware batch
   selection, the idle-gate decision with an injectable `PressureReader`). No new

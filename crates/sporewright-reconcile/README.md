@@ -140,7 +140,11 @@ change (or the version is bumped, or a backfill) and START when
 `/proc/pressure/{cpu,memory,io}` are under the thresholds in `[idle]`, which
 relax with waiting time so no job starves (limit = base * (1 + wait/aging)).
 An unreadable or unparsable pressure file counts as BUSY (the conservative reading);
-aging still starts the job. `io` pressure is a stand-in for uplink until a
+aging still starts the job. The reader is the cargo feature `psi` (default on,
+compiled only on Linux); without it, or on another OS, the gate has no source and
+every reading is unknown, which counts as busy, so heavy work never runs blind
+(aging still admits it). Supply your own signal with `Engine::with_pressure`
+(a `sporewright::idle::PressureReader`). `io` pressure is a stand-in for uplink until a
 network counter exists. The hard memory ceiling is the
 caller's (systemd `MemoryMax=`).
 
@@ -181,7 +185,7 @@ around them, each seam a trait.
 | `engine` | fingerprints, classification, ranked plan, bounded execution | this crate |
 | `store` | SQLite schema, atomic commit, outbox, cursors, measured stats, snapshot | this crate |
 | `runner` | `StepRunner` seam, subprocess runner, closure runner | this crate |
-| `pressure` | the `/proc/pressure` reader | this crate |
+| `pressure` | the `/proc/pressure` reader (feature `psi`, Linux) | this crate |
 | `lineage` | OpenLineage events | this crate |
 | `util` | durations, dates, hashing | this crate |
 | `sporewright-reconcile-cli` | the `sporewright-reconcile` command | separate crate |

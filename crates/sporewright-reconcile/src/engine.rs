@@ -7,12 +7,15 @@
 use crate::index::{self, AssetIndex, Index};
 use crate::lineage::{Dataset, Lineage};
 use crate::manifest::{Asset, DepMode, Manifest, Partition};
+#[cfg(all(feature = "psi", target_os = "linux"))]
 use crate::pressure::ProcPressure;
 use crate::runner::{StepFailure, StepRunner, StepTask};
 use crate::store::{StepOutput, Store};
 use crate::util::{date_key, now_secs, parse_date, sha_hex};
 use anyhow::Result;
 use serde::Serialize;
+#[cfg(not(all(feature = "psi", target_os = "linux")))]
+use sporewright::idle::UnknownPressure;
 use sporewright::idle::{Gate, PressureReader};
 use sporewright::planner::{
     self, BatchCapacity, GroupRate, LifeStats, LifeTable, SECS_PER_DAY, Sampler, Scored, SeededRng,
@@ -271,7 +274,10 @@ impl Engine {
             store,
             lineage: None,
             clock: Box::new(now_secs),
-            pressure: Box::new(ProcPressure),
+            #[cfg(all(feature = "psi", target_os = "linux"))]
+            pressure: Box::new(ProcPressure::default()),
+            #[cfg(not(all(feature = "psi", target_os = "linux")))]
+            pressure: Box::new(UnknownPressure),
             index: Mutex::new(None),
             sampler: Mutex::new(Box::new(SeededRng::new(seed))),
         }

@@ -12,6 +12,7 @@ pub mod engine;
 pub mod index;
 pub mod lineage;
 pub mod manifest;
+#[cfg(all(feature = "psi", target_os = "linux"))]
 pub mod pressure;
 pub mod runner;
 pub mod store;

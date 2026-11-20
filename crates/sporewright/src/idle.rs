@@ -19,6 +19,14 @@
 //! enforced here. The caller (systemd: `MemoryMax=` on the unit that runs the
 //! job steps) applies it.
 //!
+//! No PSI source. PSI is an optional feature of the runtime crate
+//! (`sporewright-reconcile`, feature `psi`, default on, Linux only). Without
+//! it, or on another OS, the default source is [`UnknownPressure`]: every
+//! reading is unknown, which is the same case as an unreadable file, so a
+//! build without PSI never runs heavy work blind: jobs are held until aging
+//! admits them. A caller with its own idle signal implements
+//! [`PressureReader`] and installs it (`Engine::with_pressure`).
+//!
 //! An unreadable or unparsable pressure file (kernel without PSI) counts as
 //! BUSY, the conservative reading: a fresh job is held, and
 //! the aging term still starts it eventually (limit = base * (1 + wait/aging),
@@ -72,6 +80,20 @@ pub fn parse_psi(text: &str) -> Option<Psi> {
         any = true;
     }
     any.then_some(out)
+}
+
+/// A source that knows nothing: every reading is unknown. This is the
+/// default when the reconciler is built without the `psi` feature or on a
+/// non-Linux OS. Unknown counts as BUSY (see the module docs), so heavy jobs
+/// start only through aging unless the caller supplies its own
+/// [`PressureReader`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UnknownPressure;
+
+impl PressureReader for UnknownPressure {
+    fn read(&self, _f: PressureFile) -> Option<Psi> {
+        None
+    }
 }
 
 /// A fixed table, for tests and dry runs.
@@ -132,6 +154,11 @@ impl<'a> Gate<'a> {
             memory: r.read(PressureFile::Memory),
             io: r.read(PressureFile::Io),
         }
+    }
+
+    /// True when no source produced any reading (no PSI available).
+    pub fn is_blind(&self) -> bool {
+        self.cpu.is_none() && self.memory.is_none() && self.io.is_none()
     }
 
     /// May a job with this need start, having waited `waited_secs`?
@@ -219,6 +246,15 @@ mod gate_tests {
         // Under total stall (100 %) it still starts after aging * (100/base - 1).
         let jam = Gate::sample(&cfg, &table(100.0, 0.0, 0.0));
         assert!(jam.admit(Need::Cpu, cfg.aging_secs * 4.0 + 1.0));
+    }
+
+    #[test]
+    fn the_unknown_source_is_blind_and_counts_as_busy() {
+        let cfg = IdleConfig::default();
+        let g = Gate::sample(&cfg, &UnknownPressure);
+        assert!(g.is_blind());
+        assert!(!g.admit(Need::Cpu, 0.0));
+        assert!(g.admit(Need::Cpu, cfg.aging_secs * 100.0));
     }
 
     #[test]

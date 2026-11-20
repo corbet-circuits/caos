@@ -10,6 +10,12 @@ readme = "README.md"
 keywords = ["scheduler", "reconciler", "orchestration", "sqlite"]
 categories = ["algorithms"]
 
+[features]
+default = ["psi"]
+# Linux pressure-stall information reader (/proc/pressure). Compiled only on
+# target_os = "linux"; without it the idle gate has no source and reads "unknown".
+psi = []
+
 [dependencies]
 sporewright = { path = "../sporewright" }
 anyhow = "1"
