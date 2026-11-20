@@ -17,7 +17,7 @@ fn manifest(dir: &std::path::Path) -> String {
     .unwrap();
     format!(
         r#"[settings]
-step_timeout = "1s"
+step_timeout = "3s"
 [[asset]]
 name = "good"
 partition = {{ kind = "static", keys = ["p1", "p2"] }}
@@ -26,7 +26,7 @@ step = {{ command = "sh", args = [{script:?}] }}
 [[asset]]
 name = "slow"
 observes = true
-step = {{ command = "sh", args = ["-c", "sleep 5"] }}
+step = {{ command = "sh", args = ["-c", "sleep 30"] }}
 [[asset]]
 name = "garbage"
 observes = true
@@ -45,8 +45,11 @@ fn subprocess_contract_timeout_and_lineage() {
     let t = std::time::Instant::now();
     let s = e.run_once(&SubprocessRunner).unwrap();
     assert_eq!((s.ok, s.failed), (2, 2));
+    // A 3 s timeout against a 30 s sleep: the good steps keep a wide margin on a loaded machine
+    // (a 1 s timeout also killed the quick `sh | sed` step under a parallel workspace test run),
+    // and the slow one is still provably cut short.
     assert!(
-        t.elapsed().as_secs() < 4,
+        t.elapsed().as_secs() < 20,
         "the sleeping step was killed at its timeout"
     );
     let ch = e.store.outbox_read("o", 10).unwrap();
