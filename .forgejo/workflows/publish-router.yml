@@ -1,0 +1,25 @@
+# Publishes packages/router to the corbet-libre Forgejo npm registry when a
+# tag router-v<version> is pushed. Uses only the job's built-in token.
+name: publish-router
+on:
+  push:
+    tags: ["router-v*"]
+jobs:
+  publish:
+    runs-on: linux
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish
+        env:
+          NPM_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cd packages/router
+          version=$(bun -e 'console.log(require("./package.json").version)')
+          [ "router-v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match package version $version" >&2; exit 1; }
+          bun install --frozen-lockfile
+          bunx tsc --noEmit
+          bun test
+          printf '//git.corbet.ch/api/packages/corbet-libre/npm/:_authToken=%s\n' "$NPM_TOKEN" > "$RUNNER_TEMP/npmrc"
+          NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc" npm publish
+          rm -f "$RUNNER_TEMP/npmrc"
