@@ -5,6 +5,12 @@ All notable changes to the `router` package are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Adapt to `ai` 7 and `@ai-sdk/*` provider majors (`@ai-sdk/openai-compatible` 3); no source changes needed.
+
 ## [0.3.0] - 2026-09-20
 
 **Relicense to LGPL-3.0-only WITH LGPL-3.0-linking-exception** (see the
