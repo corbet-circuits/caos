@@ -4,7 +4,7 @@
 
 # sporewright
 
-[![CI](https://github.com/corbet-foss/sporewright/actions/workflows/ci.yml/badge.svg)](https://github.com/corbet-foss/sporewright/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/sporewright.svg)](https://crates.io/crates/sporewright) [![Rust API](https://docs.rs/sporewright/badge.svg)](https://docs.rs/sporewright)
 [![License: LGPL-3.0-only WITH exception](https://img.shields.io/badge/license-LGPL--3.0--only-blue.svg)](LICENSE.md)
 [![Docs](https://img.shields.io/badge/docs-the%20model-brightgreen.svg)](docs/MODEL.md)
 [![Cores](https://img.shields.io/badge/cores-Rust%20%2B%20TypeScript-orange.svg)](#quickstart)
