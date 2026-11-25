@@ -5,7 +5,7 @@ edition = "2024"
 description = "Command line for sporewright-reconcile: plan, run-once, serve, status, outbox, snapshot."
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 publish = false
-repository = "https://github.com/corbet-foss/sporewright"
+repository = "https://git.corbet.ch/corbet-libre/sporewright"
 
 [[bin]]
 name = "sporewright-reconcile"

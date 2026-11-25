@@ -49,10 +49,10 @@ use the same field algebra.
 
 ## Source map
 
-- [README](https://github.com/corbet-foss/sporewright/blob/main/README.md)
-- [Normative model](https://github.com/corbet-foss/sporewright/blob/main/docs/MODEL.md)
-- [Routing guide](https://github.com/corbet-foss/sporewright/blob/main/docs/ROUTING-MODEL.md)
-- [Scope](https://github.com/corbet-foss/sporewright/blob/main/SCOPE.md)
+- [README](https://git.corbet.ch/corbet-libre/sporewright/src/branch/main/README.md)
+- [Normative model](https://git.corbet.ch/corbet-libre/sporewright/src/branch/main/docs/MODEL.md)
+- [Routing guide](https://git.corbet.ch/corbet-libre/sporewright/src/branch/main/docs/ROUTING-MODEL.md)
+- [Scope](https://git.corbet.ch/corbet-libre/sporewright/src/branch/main/SCOPE.md)
 - Rust core: `crates/sporewright/src/field.rs`, `explore.rs`
 - TypeScript core: `packages/sporewright/src/field.ts`, `explore.ts`
 - Shared vectors: `tests/field-vectors/*.json`

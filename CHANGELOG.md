@@ -194,5 +194,5 @@ crate (`crates/sporewright`) and a TypeScript package (`packages/sporewright`).
   public license grant was made. The first public version will use
   LGPL-3.0-only WITH LGPL-3.0-linking-exception.
 
-[0.3.0]: https://github.com/corbet-foss/sporewright/releases/tag/v0.3.0
-[0.1.0]: https://github.com/corbet-foss/sporewright/releases/tag/v0.1.0
+[0.3.0]: https://git.corbet.ch/corbet-libre/sporewright/releases/tag/v0.3.0
+[0.1.0]: https://git.corbet.ch/corbet-libre/sporewright/releases/tag/v0.1.0

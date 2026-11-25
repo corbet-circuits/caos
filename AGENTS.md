@@ -86,7 +86,7 @@ authors retain copyright in their work.
 
 ## Reporting
 
-- Bugs / features: <https://github.com/corbet-foss/sporewright/issues> (use the
+- Bugs / features: <https://git.corbet.ch/corbet-libre/sporewright/issues> (use the
   templates).
 - **Security vulnerabilities:** do not open a public issue — see
   [`SECURITY.md`](SECURITY.md).

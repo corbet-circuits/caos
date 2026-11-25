@@ -8,8 +8,8 @@ license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 # explicit decision to release. The metadata here is publish-ready; remove this
 # line only after that gate clears.
 publish = false
-repository = "https://github.com/corbet-foss/sporewright"
-homepage = "https://github.com/corbet-foss/sporewright"
+repository = "https://git.corbet.ch/corbet-libre/sporewright"
+homepage = "https://git.corbet.ch/corbet-libre/sporewright"
 documentation = "https://docs.rs/sporewright"
 readme = "../../README.md"
 keywords = ["router", "llm", "failover", "orchestrator", "routing"]
