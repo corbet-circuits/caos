@@ -152,12 +152,7 @@ impl AssetIndex {
         if it.class() != GONE {
             self.live += 1;
         }
-        // A refusal is no observation of the world: it adds no exposure.
-        if it.class() != REFUSED
-            && r.first_at.is_some()
-            && r.materialized_at.is_some()
-            && it.conf >= it.first
-        {
+        if r.first_at.is_some() && r.materialized_at.is_some() && it.conf >= it.first {
             let obs_days = (it.conf - it.first) as f64 / SECS_PER_DAY;
             // Delayed entry: the item is at risk from the age it had when first seen.
             let entry = it.first.saturating_sub(it.born) as f64 / SECS_PER_DAY;
@@ -207,21 +202,17 @@ impl AssetIndex {
         it.until = 0;
     }
 
-    /// A refusal was committed for `slot` at `now`: the item rests until its
-    /// fingerprint changes. It adds no exposure (the world was not observed).
-    pub fn apply_refused(&mut self, slot: u32, now: i64) {
+    /// A refusal was committed for `slot`: the item rests until its
+    /// fingerprint changes. A refusal is no observation of the world, so the
+    /// first and last confirmation (and the lifetime evidence) stay where the
+    /// last real build left them, exactly as the store keeps them.
+    pub fn apply_refused(&mut self, slot: u32) {
         let Some(it) = self.items.get_mut(slot as usize) else {
             return;
         };
         if it.class() == GONE || it.class() == ABSENT {
             return;
         }
-        let now = t32(now);
-        if it.first == 0 {
-            it.first = now;
-            it.born = now;
-        }
-        it.conf = now;
         it.flags = REFUSED;
         it.attempts = 0;
         it.until = 0;
@@ -366,7 +357,11 @@ mod tests {
         ai.apply_success(&mut pooled, 0, &chg, t0 + 3 * day as i64);
         ai.apply_success(&mut pooled, 0, &ok, t0 + 5 * day as i64);
         ai.apply_gone(&mut pooled, 1, t0 + 4 * day as i64);
-        ai.apply_refused(2, t0 + 2 * day as i64);
+        // Built twice, then refused: the refusal keeps the lifetime evidence
+        // of the two builds (a rebuild from the store must agree).
+        ai.apply_success(&mut pooled, 2, &ok, t0);
+        ai.apply_success(&mut pooled, 2, &ok, t0 + day as i64);
+        ai.apply_refused(2);
         // The same state as store rows.
         let rows = [
             PartRow {
@@ -409,13 +404,13 @@ mod tests {
                 key: "c".into(),
                 fingerprint: Some("d".into()),
                 output_hash: None,
-                materialized_at: Some(t0 + 2 * day as i64),
+                materialized_at: Some(t0 + day as i64),
                 forced: false,
                 attempts: 0,
                 next_attempt_at: 0,
                 parked: false,
-                first_at: Some(t0 + 2 * day as i64),
-                obs: 0,
+                first_at: Some(t0),
+                obs: 1,
                 chg: 0,
                 pid: 2,
                 gone_at: None,

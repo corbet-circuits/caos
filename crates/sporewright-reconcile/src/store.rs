@@ -463,6 +463,9 @@ impl Store {
 
     /// The step refused the item for its current inputs: record the reason
     /// against the fingerprint (no output), write one `refused` outbox row,
+    /// leave `first_at` and `materialized_at` as they are (a refusal is no
+    /// observation of the world, so the lifetime evidence stays where the
+    /// last real build left it),
     /// close the run as `refused` and count the spend, in ONE transaction.
     /// Returns whether the stored state changed (a new fingerprint or reason).
     #[allow(clippy::too_many_arguments)]
@@ -485,10 +488,9 @@ impl Store {
         let changed = fp.as_deref() != Some(fingerprint) || was.as_deref() != Some(reason);
         tx.execute(
             "UPDATE partitions SET fingerprint=?3, refused=?4, output_hash=NULL, output_uri=NULL,
-               rows=NULL, materialized_at=?5, first_at=COALESCE(first_at,?5), forced=0,
-               attempts=0, next_attempt_at=0, parked=0, last_error=NULL
+               rows=NULL, forced=0, attempts=0, next_attempt_at=0, parked=0, last_error=NULL
              WHERE asset=?1 AND key=?2",
-            params![asset, key, fingerprint, reason, now],
+            params![asset, key, fingerprint, reason],
         )?;
         tx.execute("DELETE FROM job_wait WHERE asset=?1", [asset])?;
         let change_key = crate::util::sha_hex(&[asset, key, "refused", fingerprint, reason]);

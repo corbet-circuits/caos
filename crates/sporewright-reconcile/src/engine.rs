@@ -1423,7 +1423,7 @@ impl Engine {
                     sum.refused += 1;
                     self.ix_apply(g0, |ix| {
                         if let Some(ai) = ix.assets[p.asset_idx].as_mut() {
-                            ai.apply_refused(p.slot, now);
+                            ai.apply_refused(p.slot);
                         }
                     });
                     self.emit(Event::Complete(0), id, &a, &p.key, None, now)?;

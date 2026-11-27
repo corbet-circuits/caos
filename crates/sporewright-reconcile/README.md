@@ -52,7 +52,9 @@ cost_units, resource?, new_keys?, cost_secs?, born_at?}`.
   item for its current inputs. This is no failure and no output: the reason is
   stored against the fingerprint (one `refused` outbox row), the item is not
   retried until its fingerprint changes (input or version change) or it is
-  backfilled, and it is not pending. A `same_key`/`same_group` dependent of a
+  backfilled, and it is not pending. A refusal is no observation of the world:
+  the first and last confirmation and the lifetime evidence stay as the last
+  real build left them. A `same_key`/`same_group` dependent of a
   refused item is `upstream_refused` (not runnable, not pending); an `all`
   dependent proceeds, the refused item contributes no hash. Any other status
   (optional `error`) fails.
