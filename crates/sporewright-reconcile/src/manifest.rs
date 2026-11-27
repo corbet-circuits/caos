@@ -89,6 +89,11 @@ pub enum DepMode {
     All,
     /// Upstream must be settled but its outputs do not enter the fingerprint.
     OrderOnly,
+    /// Upstream partition with the same key, but the fingerprint covers every
+    /// item of the upstream group the item belongs to (see `StepOutput::group`;
+    /// an item without a group is its own group). The dependent waits while
+    /// any item of the group is pending. Same partition kind only.
+    SameGroup,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -153,6 +158,10 @@ pub struct Step {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
+    /// The step takes all the items of one plan batch in a single call
+    /// (`run_batch`). Not allowed on a `discover` step.
+    #[serde(default)]
+    pub batch: bool,
 }
 
 /// An asset declaration: STRUCTURE ONLY . What exists, what
@@ -387,6 +396,9 @@ impl Manifest {
             if a.discover.is_some() && !matches!(a.partition, Partition::Dynamic { .. }) {
                 bail!("asset {}: discover needs a dynamic partition", a.name);
             }
+            if a.discover.as_ref().is_some_and(|d| d.batch) {
+                bail!("asset {}: a discover step cannot be a batch step", a.name);
+            }
             if let Partition::Time { start, .. } = &a.partition {
                 parse_date(start).with_context(|| format!("asset {}", a.name))?;
             }
@@ -394,9 +406,16 @@ impl Manifest {
                 let Some(up) = self.asset(d.asset()) else {
                     bail!("asset {}: unknown dep {}", a.name, d.asset());
                 };
-                if d.mode() == Some(DepMode::SameKey) && !a.partition.same_kind(&up.partition) {
+                let keyed = match d.mode() {
+                    Some(DepMode::SameKey) => Some("same_key"),
+                    Some(DepMode::SameGroup) => Some("same_group"),
+                    _ => None,
+                };
+                if let Some(m) = keyed
+                    && !a.partition.same_kind(&up.partition)
+                {
                     bail!(
-                        "asset {}: same_key dep {} has a different partition kind",
+                        "asset {}: {m} dep {} has a different partition kind",
                         a.name,
                         up.name
                     );

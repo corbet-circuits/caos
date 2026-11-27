@@ -46,6 +46,12 @@ pub enum Status {
     /// The world no longer has the item; it keeps its history and is never
     /// scheduled again.
     Gone,
+    /// The step refused the item for its current inputs: recorded, not
+    /// runnable, not pending. A new fingerprint or a backfill retries it.
+    Refused,
+    /// A `same_key`/`same_group` upstream item is refused (or itself
+    /// upstream-refused): not runnable, not pending.
+    UpstreamRefused,
 }
 
 impl Status {
@@ -57,7 +63,14 @@ impl Status {
     }
     /// Downstream waits while an input is pending.
     fn pending(self) -> bool {
-        !matches!(self, Status::Fresh | Status::Failed | Status::Gone)
+        !matches!(
+            self,
+            Status::Fresh
+                | Status::Failed
+                | Status::Gone
+                | Status::Refused
+                | Status::UpstreamRefused
+        )
     }
 }
 
@@ -80,6 +93,16 @@ pub struct AssetEval {
     group: GroupRate,
     /// Built, valid items of an observing asset: candidates for a re-check.
     recheck: Vec<ItemObs>,
+    /// Item key to group name; filled only when a `same_group` dependent exists.
+    group_of: HashMap<String, String>,
+    /// Per group: aggregate hash of its (key, output hash) pairs and the
+    /// number of pending items; same condition.
+    groups: HashMap<String, GroupAgg>,
+}
+
+struct GroupAgg {
+    hash: String,
+    pending: usize,
 }
 
 /// Compact evidence of one built item.
@@ -150,6 +173,8 @@ pub struct Summary {
     pub rechecks: usize,
     /// Items a step reported gone (they stop being scheduled).
     pub gone: usize,
+    /// Items a step refused (recorded against their fingerprint).
+    pub refused: usize,
     pub discoveries: usize,
     pub new_keys: usize,
     pub batches: usize,
@@ -166,6 +191,9 @@ pub struct AssetStatus {
     pub failed: usize,
     pub blocked: usize,
     pub gone: usize,
+    pub refused: usize,
+    /// Items whose upstream item is refused.
+    pub upstream_refused: usize,
 }
 
 pub struct Engine {
@@ -487,6 +515,14 @@ impl Engine {
             .iter()
             .any(|b| b.deps.iter().any(|d| d.asset() == a.name));
         let mut by_key = HashMap::with_capacity(if has_dependents { n_rows } else { 0 });
+        let has_group_dependents = self.manifest.assets.iter().enumerate().any(|(j, _)| {
+            self.manifest
+                .resolved_deps(j)
+                .iter()
+                .any(|d| d.asset == i && d.mode == DepMode::SameGroup)
+        });
+        let mut group_of: HashMap<String, String> = HashMap::new();
+        let mut gstate: HashMap<String, (sha2::Sha256, usize)> = HashMap::new();
         let mut group = GroupRate::default();
         let mut recheck = Vec::new();
         self.store.for_each_partition(&a.name, |r| {
@@ -494,7 +530,20 @@ impl Engine {
                 group.changes += r.chg as f64;
                 group.exposure_days += (at - first).max(0) as f64 / SECS_PER_DAY;
             }
+            let gname: Option<String> =
+                has_group_dependents.then(|| r.group_key.clone().unwrap_or_else(|| r.key.clone()));
+            if let Some(g) = &gname {
+                group_of.insert(r.key.clone(), g.clone());
+            }
+            let mut gnote = |pending: bool, hash: Option<&str>| {
+                if let Some(g) = &gname {
+                    let e = gstate.entry(g.clone()).or_default();
+                    note(&mut e.0, &r.key, hash);
+                    e.1 += pending as usize;
+                }
+            };
             if r.gone_at.is_some() {
+                gnote(false, r.output_hash.as_deref());
                 // Settled for good: keeps its history, is never scheduled.
                 if has_dependents {
                     note(&mut agg, &r.key, r.output_hash.as_deref());
@@ -510,12 +559,18 @@ impl Engine {
                 return Ok(());
             }
             let mut blocked = false;
+            let mut up_refused = false;
             let mut inputs: Vec<&str> = vec![&base, &r.key];
             for d in &deps {
                 let up = evals[d.asset].as_ref().expect("topological order");
                 let up_name = self.manifest.assets[d.asset].name.as_str();
                 match d.mode {
                     DepMode::SameKey => match up.by_key.get(&r.key).map(|&j| &up.parts[j]) {
+                        Some(p)
+                            if matches!(p.status, Status::Refused | Status::UpstreamRefused) =>
+                        {
+                            up_refused = true;
+                        }
                         Some(p) if !p.status.pending() && p.hash.is_some() => {
                             inputs.push(up_name);
                             inputs.push(p.hash.as_deref().unwrap_or(""));
@@ -534,9 +589,30 @@ impl Engine {
                             blocked = true;
                         }
                     }
+                    DepMode::SameGroup => match up.by_key.get(&r.key).map(|&j| &up.parts[j]) {
+                        Some(p)
+                            if matches!(p.status, Status::Refused | Status::UpstreamRefused) =>
+                        {
+                            up_refused = true;
+                        }
+                        Some(_) => {
+                            let ga = up.group_of.get(&r.key).and_then(|g| up.groups.get(g));
+                            match ga {
+                                Some(ga) if ga.pending == 0 => {
+                                    inputs.push(up_name);
+                                    inputs.push("group");
+                                    inputs.push(&ga.hash);
+                                }
+                                _ => blocked = true,
+                            }
+                        }
+                        None => blocked = true,
+                    },
                 }
             }
-            let status = if blocked {
+            let status = if up_refused {
+                Status::UpstreamRefused
+            } else if blocked {
                 Status::Blocked
             } else if r.next_attempt_at > now && (r.attempts > 0 || r.parked) {
                 if r.parked {
@@ -550,6 +626,7 @@ impl Engine {
                     None => Status::Never,
                     Some(f) if *f != desired => Status::StaleFingerprint,
                     Some(_) if r.forced => Status::StaleForced,
+                    Some(_) if r.refused.is_some() => Status::Refused,
                     Some(_) => match (a.safety_floor, r.materialized_at) {
                         (Some(floor), Some(at)) if at + floor <= now => Status::StaleFloor,
                         _ => Status::Fresh,
@@ -567,6 +644,7 @@ impl Engine {
                         },
                         attempt: r.attempts + 1,
                     });
+                    gnote(true, r.output_hash.as_deref());
                     if has_dependents {
                         note(&mut agg, &r.key, r.output_hash.as_deref());
                         by_key.insert(r.key, parts.len() - 1);
@@ -579,6 +657,7 @@ impl Engine {
             if status.pending() {
                 pending += 1;
             }
+            gnote(status.pending(), r.output_hash.as_deref());
             if has_dependents {
                 note(&mut agg, &r.key, r.output_hash.as_deref());
             }
@@ -617,6 +696,19 @@ impl Engine {
             pending,
             group,
             recheck,
+            group_of,
+            groups: gstate
+                .into_iter()
+                .map(|(g, (h, pending))| {
+                    (
+                        g,
+                        GroupAgg {
+                            hash: crate::util::hex(&h.finalize()),
+                            pending,
+                        },
+                    )
+                })
+                .collect(),
         })
     }
 
@@ -1042,6 +1134,7 @@ impl Engine {
                 s.backoff = c.backoff;
                 s.failed = c.failed;
                 s.gone = c.gone;
+                s.refused = c.refused;
                 out.push(s);
                 continue;
             }
@@ -1054,6 +1147,8 @@ impl Engine {
                     Status::Failed => s.failed += 1,
                     Status::Blocked => s.blocked += 1,
                     Status::Gone => s.gone += 1,
+                    Status::Refused => s.refused += 1,
+                    Status::UpstreamRefused => s.upstream_refused += 1,
                     _ => s.stale += 1,
                 }
             }
@@ -1155,35 +1250,104 @@ impl Engine {
                 self.emit(Event::Start, *id, &a, &p.key, None, now)?;
             }
         }
-        if tasks.len() == 1 {
+        // Call units: the items of a batch asset (build or re-check) form one
+        // unit per asset; every other item is a unit of one.
+        let mut units: Vec<Vec<usize>> = Vec::new();
+        let mut batch_unit: HashMap<&str, usize> = HashMap::new();
+        for (i, p) in items.iter().enumerate() {
+            let batched = p.action != Action::Discover
+                && self.manifest.asset(&p.asset).is_some_and(|a| a.step.batch);
+            if batched {
+                match batch_unit.get(p.asset.as_str()) {
+                    Some(&u) => units[u].push(i),
+                    None => {
+                        batch_unit.insert(p.asset.as_str(), units.len());
+                        units.push(vec![i]);
+                    }
+                }
+            } else {
+                units.push(vec![i]);
+            }
+        }
+        let is_batch: Vec<bool> = units
+            .iter()
+            .map(|u| {
+                let p = &items[u[0]];
+                p.action != Action::Discover
+                    && self.manifest.asset(&p.asset).is_some_and(|a| a.step.batch)
+            })
+            .collect();
+        if units.len() == 1 && !is_batch[0] {
             // One task: no worker thread.
             let t0 = std::time::Instant::now();
             let res = runner.run(&tasks[0]);
             let secs = t0.elapsed().as_secs_f64();
             return self.settle(&items[0], ids[0], res, secs, sum);
         }
-        let queue = Mutex::new((0..tasks.len()).collect::<VecDeque<_>>());
+        let queue = Mutex::new((0..units.len()).collect::<VecDeque<_>>());
         let (tx, rx) = mpsc::channel();
-        let workers = st.max_concurrency.clamp(1, tasks.len().max(1));
-        let (queue, tasks_ref) = (&queue, &tasks);
+        let workers = st.max_concurrency.clamp(1, units.len().max(1));
+        let (queue, tasks_ref, units_ref, batch_ref) = (&queue, &tasks, &units, &is_batch);
         std::thread::scope(|sc| -> Result<()> {
             for _ in 0..workers {
                 let tx = tx.clone();
                 sc.spawn(move || {
                     loop {
                         let next = queue.lock().ok().and_then(|mut q| q.pop_front());
-                        let Some(i) = next else { break };
+                        let Some(u) = next else { break };
                         let t0 = std::time::Instant::now();
-                        let res = runner.run(&tasks_ref[i]);
-                        if tx.send((i, res, t0.elapsed().as_secs_f64())).is_err() {
+                        let done = if batch_ref[u] {
+                            let ts: Vec<StepTask> =
+                                units_ref[u].iter().map(|&i| tasks_ref[i].clone()).collect();
+                            UnitDone::Batch(runner.run_batch(&ts))
+                        } else {
+                            UnitDone::One(runner.run(&tasks_ref[units_ref[u][0]]))
+                        };
+                        if tx.send((u, done, t0.elapsed().as_secs_f64())).is_err() {
                             break;
                         }
                     }
                 });
             }
             drop(tx);
-            for (i, res, secs) in rx {
-                self.settle(&items[i], ids[i], res, secs, sum)?;
+            for (u, done, secs) in rx {
+                let idx = &units[u];
+                match done {
+                    UnitDone::One(res) => {
+                        self.settle(&items[idx[0]], ids[idx[0]], res, secs, sum)?;
+                    }
+                    UnitDone::Batch(res) => {
+                        let n = idx.len();
+                        let each = secs / n as f64;
+                        let outs: Vec<Result<StepOutput, StepFailure>> = match res {
+                            Ok(v) if v.len() == n => v,
+                            Ok(v) => {
+                                let e = format!(
+                                    "batch call returned {} results for {n} tasks",
+                                    v.len()
+                                );
+                                (0..n).map(|_| Err(StepFailure::new(e.clone()))).collect()
+                            }
+                            Err(f) => {
+                                // The whole call failed: every item carries the
+                                // error and an even share of the spend.
+                                let (q, rem) = (f.cost_units / n as i64, f.cost_units % n as i64);
+                                (0..n)
+                                    .map(|k| {
+                                        Err(StepFailure {
+                                            error: f.error.clone(),
+                                            cost_units: q + if k == 0 { rem } else { 0 },
+                                            resource: f.resource.clone(),
+                                        })
+                                    })
+                                    .collect()
+                            }
+                        };
+                        for (&i, r) in idx.iter().zip(outs) {
+                            self.settle(&items[i], ids[i], r, each, sum)?;
+                        }
+                    }
+                }
             }
             Ok(())
         })
@@ -1210,6 +1374,25 @@ impl Engine {
         let cfg = self.manifest.scheduler.clone();
         let g0 = self.store.gens();
         let secs_of = |cost_secs: Option<f64>| cost_secs.unwrap_or(secs);
+        // A refusal needs a well-formed code and has no meaning for discovery.
+        let res = match res {
+            Ok(o)
+                if o.refused
+                    .as_deref()
+                    .is_some_and(|r| discover || !crate::runner::valid_reason(r)) =>
+            {
+                Err(StepFailure {
+                    error: if discover {
+                        "a discovery action cannot refuse".into()
+                    } else {
+                        "invalid refusal reason".into()
+                    },
+                    cost_units: o.cost_units,
+                    resource: o.resource,
+                })
+            }
+            r => r,
+        };
         match res {
             Ok(out) => {
                 let spent = out.resource.as_deref().map(|r| (r, out.cost_units));
@@ -1227,6 +1410,23 @@ impl Engine {
                             }
                         });
                     }
+                } else if let Some(reason) = out.refused.as_deref() {
+                    self.store.commit_refused(
+                        id,
+                        &p.asset,
+                        &p.key,
+                        &p.fingerprint,
+                        reason,
+                        spent,
+                        now,
+                    )?;
+                    sum.refused += 1;
+                    self.ix_apply(g0, |ix| {
+                        if let Some(ai) = ix.assets[p.asset_idx].as_mut() {
+                            ai.apply_refused(p.slot, now);
+                        }
+                    });
+                    self.emit(Event::Complete(0), id, &a, &p.key, None, now)?;
                 } else if out.gone {
                     self.store.commit_gone(id, &p.asset, &p.key, spent, now)?;
                     sum.ok += 1;
@@ -1373,6 +1573,12 @@ impl Engine {
         };
         l.emit(ty, run_id, &a.name, key, &inputs, &outputs, err, now)
     }
+}
+
+/// The outcome of one call unit.
+enum UnitDone {
+    One(Result<StepOutput, StepFailure>),
+    Batch(Result<Vec<Result<StepOutput, StepFailure>>, StepFailure>),
 }
 
 enum Event {

@@ -24,6 +24,9 @@ pub const STALE: u8 = 2;
 pub const FORCED: u8 = 3;
 /// Seen gone: keeps its history, is never scheduled again.
 pub const GONE: u8 = 4;
+/// The step refused the item for its current fingerprint: not runnable and
+/// not pending until the fingerprint changes or the item is backfilled.
+pub const REFUSED: u8 = 5;
 /// A slot without a row (ids are dense, this is only a guard).
 pub const ABSENT: u8 = 7;
 pub const CLASS_MASK: u8 = 7;
@@ -91,6 +94,7 @@ pub fn item_from(r: &PartRow, desired: &str) -> Item {
         None => NEVER,
         Some(f) if f != desired => STALE,
         Some(_) if r.forced => FORCED,
+        Some(_) if r.refused.is_some() => REFUSED,
         Some(_) => VALID,
     };
     if r.attempts > 0 || r.parked {
@@ -112,6 +116,7 @@ pub struct Counts {
     pub backoff: usize,
     pub failed: usize,
     pub gone: usize,
+    pub refused: usize,
 }
 
 /// The index of one asset.
@@ -147,7 +152,12 @@ impl AssetIndex {
         if it.class() != GONE {
             self.live += 1;
         }
-        if r.first_at.is_some() && r.materialized_at.is_some() && it.conf >= it.first {
+        // A refusal is no observation of the world: it adds no exposure.
+        if it.class() != REFUSED
+            && r.first_at.is_some()
+            && r.materialized_at.is_some()
+            && it.conf >= it.first
+        {
             let obs_days = (it.conf - it.first) as f64 / SECS_PER_DAY;
             // Delayed entry: the item is at risk from the age it had when first seen.
             let entry = it.first.saturating_sub(it.born) as f64 / SECS_PER_DAY;
@@ -193,6 +203,26 @@ impl AssetIndex {
             it.chg = it.chg.saturating_add(1);
         }
         it.flags = VALID;
+        it.attempts = 0;
+        it.until = 0;
+    }
+
+    /// A refusal was committed for `slot` at `now`: the item rests until its
+    /// fingerprint changes. It adds no exposure (the world was not observed).
+    pub fn apply_refused(&mut self, slot: u32, now: i64) {
+        let Some(it) = self.items.get_mut(slot as usize) else {
+            return;
+        };
+        if it.class() == GONE || it.class() == ABSENT {
+            return;
+        }
+        let now = t32(now);
+        if it.first == 0 {
+            it.first = now;
+            it.born = now;
+        }
+        it.conf = now;
+        it.flags = REFUSED;
         it.attempts = 0;
         it.until = 0;
     }
@@ -255,6 +285,7 @@ impl AssetIndex {
             let held = it.flags & HOLD != 0 && it.until as i64 > now;
             match it.class() {
                 GONE => c.gone += 1,
+                REFUSED => c.refused += 1,
                 ABSENT => {}
                 _ if held && it.flags & PARKED != 0 => c.failed += 1,
                 _ if held => c.backoff += 1,
@@ -313,13 +344,14 @@ mod tests {
     #[test]
     fn incremental_updates_equal_a_rebuild() {
         let day = 86_400u32;
-        let mut ai = AssetIndex::new("b".into(), 2);
+        let mut ai = AssetIndex::new("b".into(), 3);
         ai.items[0] = Item {
             flags: NEVER,
             ..Item::ABSENT
         };
         ai.items[1] = ai.items[0];
-        ai.live = 2;
+        ai.items[2] = ai.items[0];
+        ai.live = 3;
         let mut pooled = LifeStats::default();
         let t0 = 1_700_000_000i64;
         let ok = Commit::default();
@@ -334,6 +366,7 @@ mod tests {
         ai.apply_success(&mut pooled, 0, &chg, t0 + 3 * day as i64);
         ai.apply_success(&mut pooled, 0, &ok, t0 + 5 * day as i64);
         ai.apply_gone(&mut pooled, 1, t0 + 4 * day as i64);
+        ai.apply_refused(2, t0 + 2 * day as i64);
         // The same state as store rows.
         let rows = [
             PartRow {
@@ -351,6 +384,8 @@ mod tests {
                 pid: 0,
                 gone_at: None,
                 born_at: None,
+                refused: None,
+                group_key: None,
             },
             PartRow {
                 key: "b".into(),
@@ -367,13 +402,35 @@ mod tests {
                 pid: 1,
                 gone_at: Some(t0 + 4 * day as i64),
                 born_at: None,
+                refused: None,
+                group_key: None,
+            },
+            PartRow {
+                key: "c".into(),
+                fingerprint: Some("d".into()),
+                output_hash: None,
+                materialized_at: Some(t0 + 2 * day as i64),
+                forced: false,
+                attempts: 0,
+                next_attempt_at: 0,
+                parked: false,
+                first_at: Some(t0 + 2 * day as i64),
+                obs: 0,
+                chg: 0,
+                pid: 2,
+                gone_at: None,
+                born_at: None,
+                refused: Some("r".into()),
+                group_key: None,
             },
         ];
-        let mut rb = AssetIndex::new("b".into(), 2);
+        let mut rb = AssetIndex::new("b".into(), 3);
         for r in &rows {
             rb.load(r, "d");
         }
         assert_eq!(ai.items, rb.items);
+        assert_eq!(ai.items[2].class(), REFUSED);
+        assert_eq!(ai.counts(t0).refused, 1);
         assert_eq!(ai.live, rb.live);
         assert!((ai.rate.exposure_days - rb.rate.exposure_days).abs() < 1e-9);
         assert_eq!(ai.rate.changes, rb.rate.changes);

@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS partitions(
   pid INTEGER,
   gone_at INTEGER,
   born_at INTEGER,
+  refused TEXT,
+  group_key TEXT,
   PRIMARY KEY(asset, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS materializations(
   id INTEGER PRIMARY KEY, asset TEXT NOT NULL, partition_key TEXT NOT NULL,
@@ -102,6 +104,10 @@ pub struct PartRow {
     /// When the item came into existence in the world, if a step said so
     /// (a posted date). Its age is counted from here; otherwise from `first_at`.
     pub born_at: Option<i64>,
+    /// Reason code of a refusal for the stored fingerprint (see `commit_refused`).
+    pub refused: Option<String>,
+    /// Group the step reported for the item (see `DepMode::SameGroup`).
+    pub group_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,6 +146,13 @@ pub struct StepOutput {
     /// first sighting (delayed entry), which removes survivorship bias for
     /// items that were already old when first seen.
     pub born_at: Option<i64>,
+    /// The step declines to build the item for its current inputs (status
+    /// `refused`): a reason code, `[a-z0-9_.:-]{1,64}`. Not a failure, not
+    /// retried until the fingerprint changes or the item is backfilled.
+    pub refused: Option<String>,
+    /// Group the item belongs to, for dependents using `same_group`. A
+    /// reported value replaces the stored one; none keeps it.
+    pub group: Option<String>,
 }
 
 /// The retry state a failure left behind.
@@ -278,7 +291,7 @@ impl Store {
     pub fn load_partitions(&self, asset: &str) -> Result<Vec<PartRow>> {
         let mut st = self.conn.prepare_cached(
             "SELECT key,fingerprint,output_hash,materialized_at,forced,attempts,next_attempt_at,parked,
-                    first_at,obs,chg,pid,gone_at,born_at
+                    first_at,obs,chg,pid,gone_at,born_at,refused,group_key
              FROM partitions WHERE asset=?1 ORDER BY key",
         )?;
         let rows = st.query_map([asset], |r| {
@@ -297,6 +310,8 @@ impl Store {
                 pid: r.get::<_, Option<i64>>(11)?.unwrap_or(0) as u32,
                 gone_at: r.get(12)?,
                 born_at: r.get(13)?,
+                refused: r.get(14)?,
+                group_key: r.get(15)?,
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -383,7 +398,8 @@ impl Store {
         tx.execute(
             "UPDATE partitions SET fingerprint=?3, output_hash=?4, output_uri=?5, rows=?6,
                materialized_at=?7, forced=0, attempts=0, next_attempt_at=0, parked=0, last_error=NULL,
-               first_at=COALESCE(first_at,?7), obs=obs+?8, chg=chg+?9, born_at=?10
+               first_at=COALESCE(first_at,?7), obs=obs+?8, chg=chg+?9, born_at=?10,
+               refused=NULL, group_key=COALESCE(?11,group_key)
              WHERE asset=?1 AND key=?2",
             params![
                 asset,
@@ -395,7 +411,8 @@ impl Store {
                 now,
                 reobs as i64,
                 world_changed as i64,
-                born_at
+                born_at,
+                out.group
             ],
         )?;
         tx.execute("DELETE FROM job_wait WHERE asset=?1", [asset])?;
@@ -442,6 +459,75 @@ impl Store {
             world_changed,
             born_at,
         })
+    }
+
+    /// The step refused the item for its current inputs: record the reason
+    /// against the fingerprint (no output), write one `refused` outbox row,
+    /// close the run as `refused` and count the spend, in ONE transaction.
+    /// Returns whether the stored state changed (a new fingerprint or reason).
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_refused(
+        &mut self,
+        run_id: i64,
+        asset: &str,
+        key: &str,
+        fingerprint: &str,
+        reason: &str,
+        budget: Option<(&str, i64)>,
+        now: i64,
+    ) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let (fp, was): (Option<String>, Option<String>) = tx.query_row(
+            "SELECT fingerprint, refused FROM partitions WHERE asset=?1 AND key=?2",
+            params![asset, key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let changed = fp.as_deref() != Some(fingerprint) || was.as_deref() != Some(reason);
+        tx.execute(
+            "UPDATE partitions SET fingerprint=?3, refused=?4, output_hash=NULL, output_uri=NULL,
+               rows=NULL, materialized_at=?5, first_at=COALESCE(first_at,?5), forced=0,
+               attempts=0, next_attempt_at=0, parked=0, last_error=NULL
+             WHERE asset=?1 AND key=?2",
+            params![asset, key, fingerprint, reason, now],
+        )?;
+        tx.execute("DELETE FROM job_wait WHERE asset=?1", [asset])?;
+        let change_key = crate::util::sha_hex(&[asset, key, "refused", fingerprint, reason]);
+        let payload = serde_json::json!({
+            "asset": asset, "partition": key, "fingerprint": fingerprint, "reason": reason,
+        });
+        tx.execute(
+            "INSERT OR IGNORE INTO outbox(change_key,asset,partition_key,kind,payload_json,created_at)
+             VALUES(?1,?2,?3,'refused',?4,?5)",
+            params![change_key, asset, key, payload.to_string(), now],
+        )?;
+        tx.execute(
+            "UPDATE runs SET status='refused', finished_at=?2 WHERE id=?1",
+            params![run_id, now],
+        )?;
+        if let Some((class, cost)) = budget {
+            add_budget(&tx, class, now.div_euclid(86_400), cost)?;
+        }
+        tx.commit()?;
+        self.counters.state.fetch_add(1, Ordering::Relaxed);
+        Ok(changed)
+    }
+
+    /// Set the group of items in one transaction (for embedders that know the
+    /// grouping outside a step). Unknown keys are ignored; returns how many
+    /// rows were touched.
+    pub fn set_groups(&mut self, asset: &str, groups: &[(&str, &str)]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut n = 0;
+        {
+            let mut st =
+                tx.prepare_cached("UPDATE partitions SET group_key=?3 WHERE asset=?1 AND key=?2")?;
+            for (k, g) in groups {
+                n += st.execute(params![asset, k, g])?;
+            }
+        }
+        tx.commit()?;
+        self.counters.state.fetch_add(1, Ordering::Relaxed);
+        Ok(n)
     }
 
     /// The step saw the item gone: stamp `gone_at` (the row, the history and
@@ -735,7 +821,7 @@ impl Store {
     /// Runs that finished successfully since `ts`: the measured throughput.
     pub fn runs_finished_since(&self, ts: i64) -> Result<i64> {
         Ok(self.conn.query_row(
-            "SELECT count(*) FROM runs WHERE status IN ('ok','failed') AND finished_at>=?1",
+            "SELECT count(*) FROM runs WHERE status IN ('ok','failed','refused') AND finished_at>=?1",
             [ts],
             |r| r.get(0),
         )?)
@@ -834,7 +920,7 @@ impl Store {
     ) -> Result<()> {
         let mut st = self.conn.prepare_cached(
             "SELECT key,fingerprint,output_hash,materialized_at,forced,attempts,next_attempt_at,parked,
-                    first_at,obs,chg,pid,gone_at,born_at
+                    first_at,obs,chg,pid,gone_at,born_at,refused,group_key
              FROM partitions WHERE asset=?1 ORDER BY key",
         )?;
         let mut rows = st.query([asset])?;
@@ -854,6 +940,8 @@ impl Store {
                 pid: r.get::<_, Option<i64>>(11)?.unwrap_or(0) as u32,
                 gone_at: r.get(12)?,
                 born_at: r.get(13)?,
+                refused: r.get(14)?,
+                group_key: r.get(15)?,
             })?;
         }
         Ok(())
@@ -883,6 +971,8 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("partitions", "pid", "INTEGER"),
         ("partitions", "gone_at", "INTEGER"),
         ("partitions", "born_at", "INTEGER"),
+        ("partitions", "refused", "TEXT"),
+        ("partitions", "group_key", "TEXT"),
         ("action_stats", "max_found", "INTEGER NOT NULL DEFAULT 0"),
     ];
     for (t, c, def) in ADDED {
