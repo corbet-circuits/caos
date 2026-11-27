@@ -295,3 +295,33 @@ step = {{ command = "sh", args = ["-c", "printf '{reply}'"] }}
     // The trait object seam is unchanged.
     let _: &dyn StepRunner = &SubprocessRunner;
 }
+
+#[test]
+fn a_refused_item_of_an_observing_asset_is_not_rechecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = r#"[settings]
+batch_size = 100
+[[asset]]
+name = "items"
+observes = true
+partition = { kind = "static", keys = ["k1", "k2"] }
+step = { command = "true" }
+"#;
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(1_700_000_000));
+    let c = clock.clone();
+    let mut e = engine(&dir.path().join("s.db"), text)
+        .with_clock(move || c.load(std::sync::atomic::Ordering::SeqCst));
+    let calls = Calls::default();
+    let r = runner(set(&["items/k2"]), "out_of_scope", calls.clone());
+    for _ in 0..5 {
+        e.run_once(&r).unwrap();
+        clock.fetch_add(30 * 86_400, std::sync::atomic::Ordering::SeqCst);
+    }
+    // k1 is re-checked as time passes; k2 was refused once and never again.
+    assert!(n(&calls, "items/k1") > 1, "{calls:?}");
+    assert_eq!(n(&calls, "items/k2"), 1);
+    // A backfill is the way to look again.
+    e.store.backfill("items", Some("k2"), Some("k2")).unwrap();
+    e.run_once(&r).unwrap();
+    assert_eq!(n(&calls, "items/k2"), 2);
+}

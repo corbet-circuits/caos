@@ -1250,14 +1250,17 @@ impl Engine {
                 self.emit(Event::Start, *id, &a, &p.key, None, now)?;
             }
         }
-        // Call units: the items of a batch asset (build or re-check) form one
-        // unit per asset; every other item is a unit of one.
+        // Call units: the items of a batch asset (build or re-check) on their
+        // first attempt form one unit per asset; every other item is a unit of
+        // one. An item on a retry goes into a call of its own (still through
+        // `run_batch`), so the one item that breaks a whole call is isolated
+        // and cannot park its batch-mates.
         let mut units: Vec<Vec<usize>> = Vec::new();
         let mut batch_unit: HashMap<&str, usize> = HashMap::new();
         for (i, p) in items.iter().enumerate() {
             let batched = p.action != Action::Discover
                 && self.manifest.asset(&p.asset).is_some_and(|a| a.step.batch);
-            if batched {
+            if batched && p.attempt <= 1 {
                 match batch_unit.get(p.asset.as_str()) {
                     Some(&u) => units[u].push(i),
                     None => {

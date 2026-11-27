@@ -26,7 +26,10 @@
 //! divided evenly over the items (remainder to the first), call-level
 //! `resource` applies to items that state none, call-level `cost_secs` is
 //! divided evenly over items that state no `cost_secs`. A timeout, a spawn
-//! error or an unparsable reply fails the whole call.
+//! error or an unparsable reply fails the whole call; an item on a retry is
+//! then sent in a call of its own, so one bad item cannot park the others.
+//! A reply may hold 1 MiB per item of the call; a longer one is cut and fails
+//! as "reply larger than ... (cut)".
 
 use crate::store::StepOutput;
 use serde::Deserialize;
@@ -161,13 +164,14 @@ pub fn valid_reason(r: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.:-".contains(&b))
 }
 
+/// The reply cap: per item, so a batch call may answer with `n` times this.
 const MAX_STDOUT: usize = 1 << 20;
 
 pub struct SubprocessRunner;
 
 /// Spawn the command, feed `input`, drain stdout (capped) and wait with a
 /// timeout. Feeding and draining run on threads so a chatty step cannot deadlock.
-fn exec(t: &StepTask, input: String) -> Result<(Vec<u8>, ExitStatus), StepFailure> {
+fn exec(t: &StepTask, input: String, cap: usize) -> Result<(Vec<u8>, ExitStatus), StepFailure> {
     let mut child = Command::new(&t.command)
         .args(&t.args)
         .stdin(Stdio::piped())
@@ -185,7 +189,8 @@ fn exec(t: &StepTask, input: String) -> Result<(Vec<u8>, ExitStatus), StepFailur
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(s) = stdout.as_mut() {
-            let _ = s.take(MAX_STDOUT as u64).read_to_end(&mut buf);
+            // One byte past the cap tells a cut reply from one that fits.
+            let _ = s.take(cap as u64 + 1).read_to_end(&mut buf);
         }
         buf
     });
@@ -205,6 +210,11 @@ fn exec(t: &StepTask, input: String) -> Result<(Vec<u8>, ExitStatus), StepFailur
     let _ = writer.join();
     let out = reader.join().unwrap_or_default();
     let status = status.map_err(StepFailure::new)?;
+    if out.len() > cap {
+        return Err(StepFailure::new(format!(
+            "reply larger than {cap} bytes (cut)"
+        )));
+    }
     Ok((out, status))
 }
 
@@ -298,7 +308,7 @@ impl StepRunner for SubprocessRunner {
             "action": if t.discover { "discover" } else { "build" },
         })
         .to_string();
-        let (out, status) = exec(t, input)?;
+        let (out, status) = exec(t, input, MAX_STDOUT)?;
         let reply: Reply = serde_json::from_slice(&out)
             .map_err(|e| StepFailure::new(format!("bad step reply (exit {status}): {e}")))?;
         judge(reply, status, t.discover)
@@ -322,7 +332,7 @@ impl StepRunner for SubprocessRunner {
             "asset": first.asset, "action": "build", "items": items,
         })
         .to_string();
-        let (out, status) = exec(first, input)?;
+        let (out, status) = exec(first, input, MAX_STDOUT.saturating_mul(tasks.len()))?;
         let reply: BatchReply = serde_json::from_slice(&out)
             .map_err(|e| StepFailure::new(format!("bad batch reply (exit {status}): {e}")))?;
         let n = tasks.len() as i64;

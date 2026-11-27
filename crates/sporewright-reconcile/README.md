@@ -56,7 +56,9 @@ cost_units, resource?, new_keys?, cost_secs?, born_at?}`.
   the first and last confirmation and the lifetime evidence stay as the last
   real build left them. A `same_key`/`same_group` dependent of a
   refused item is `upstream_refused` (not runnable, not pending); an `all`
-  dependent proceeds, the refused item contributes no hash. Any other status
+  dependent proceeds, the refused item contributes no hash. A refused item of
+  an observing asset is not re-checked either; if the world may lift the
+  reason, the embedding program backfills it. Any other status
   (optional `error`) fails.
 - `group` (optional string): the group the item belongs to. A reported value
   replaces the stored one, none keeps it; `Store::set_groups` sets groups from
@@ -64,6 +66,9 @@ cost_units, resource?, new_keys?, cost_secs?, born_at?}`.
   never the default) fingerprints item `k` with its own upstream item and the
   aggregate of its whole upstream group; the dependent is blocked while any
   item of the group is pending. An item without a group is its own group.
+  One changed item rebuilds every dependent item of its group, so the cost of
+  a change grows with the size of the group: `same_group` is meant for small
+  groups.
 - `resource` names the external resource the `cost_units` were spent against;
   `new_keys` is the answer of a discovery. A missing `output_hash` falls back to
   the hash of `output_uri`. Timeout kills the child.
@@ -80,6 +85,11 @@ An asset or job whose `step` sets `batch = true` is called once per plan batch
 with all its planned items (builds and re-checks; a `discover` step cannot be
 a batch step). Items are settled one by one afterwards; other assets keep one
 call per item. One child process per call, under the asset's usual timeout.
+An item on a retry (its `attempt` above 1) is sent in a call of its own, still
+in the batch protocol, so one item that breaks a whole call (a crash, a
+timeout, an unreadable reply) is isolated and the others are built. The reply
+may hold 1 MiB per item of the call; a longer one is cut and fails the call as
+"reply larger than ... (cut)".
 
 stdin: `{asset, action:"build", items:[{partition, inputs_fingerprint,
 attempt}, ...]}`. stdout: `{results:[{partition, status, ...the single-reply

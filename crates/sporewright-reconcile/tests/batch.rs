@@ -361,3 +361,87 @@ fn a_subprocess_batch_times_out_as_one_call() {
         .unwrap();
     assert!(err.contains("timeout"), "{err}");
 }
+
+#[test]
+fn one_item_that_breaks_the_call_does_not_park_the_others() {
+    let text = r#"[settings]
+batch_size = 100
+backoff_base = "1s"
+[[asset]]
+name = "items"
+partition = { kind = "static", keys = ["k1", "k2", "k3"] }
+step = { command = "true", batch = true }
+retries = 2
+"#;
+    let clock = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(1_700_000_000));
+    let c = clock.clone();
+    let mut e = engine(text).with_clock(move || c.load(Ordering::SeqCst));
+    let sizes = Mutex::new(Vec::new());
+    // Any call that carries k2 dies as a whole (a crash of the step process).
+    let r = BatchFnRunner(|ts: &[StepTask]| -> Result<BatchResults, StepFailure> {
+        sizes.lock().unwrap().push(ts.len());
+        if ts.iter().any(|t| t.partition == "k2") {
+            return Err(StepFailure::new("exit 139"));
+        }
+        Ok(ts.iter().map(|t| Ok(ok(t))).collect())
+    });
+    for _ in 0..6 {
+        e.run_once(&r).unwrap();
+        clock.fetch_add(3_600, Ordering::SeqCst);
+    }
+    let st = &e.status(e.now()).unwrap()[0];
+    assert_eq!((st.fresh, st.failed), (2, 1), "{st:?}");
+    let rows = e.store.load_partitions("items").unwrap();
+    let built: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.output_hash.is_some())
+        .map(|r| r.key.as_str())
+        .collect();
+    assert_eq!(built, ["k1", "k3"]);
+    // First call with all three, then retries one item per call.
+    let sizes = sizes.lock().unwrap();
+    assert_eq!(sizes[0], 3);
+    assert!(sizes[1..].iter().all(|&n| n == 1), "{sizes:?}");
+}
+
+#[test]
+fn the_reply_cap_counts_per_item() {
+    let dir = tempfile::tempdir().unwrap();
+    // Six items, 300 KB of output URI each: 1.8 MB in all, above 1 MiB but
+    // within 1 MiB per item.
+    let big = "x".repeat(300_000);
+    let results: Vec<String> = (1..=6)
+        .map(|i| format!(r#"{{"partition":"p{i}","status":"ok","output_uri":"mem://{big}{i}"}}"#))
+        .collect();
+    let reply = format!(r#"{{"results":[{}]}}"#, results.join(","));
+    let file = dir.path().join("reply.json");
+    std::fs::write(&file, &reply).unwrap();
+    let script = format!("cat > \"$1\"\ncat {file:?}\n");
+    let (m, _) = script_manifest(dir.path(), &script, "20s");
+    let mut e = engine(&m);
+    let s = e.run_once(&SubprocessRunner).unwrap();
+    assert_eq!((s.ok, s.failed), (6, 0));
+    // Above 1 MiB per item the reply is cut and said to be cut.
+    let dir = tempfile::tempdir().unwrap();
+    let huge = format!(r#"{{"results":[],"pad":"{}"}}"#, "y".repeat(7 << 20));
+    let file = dir.path().join("reply.json");
+    std::fs::write(&file, &huge).unwrap();
+    let script = format!("cat > \"$1\"\ncat {file:?}\n");
+    let (m, _) = script_manifest(dir.path(), &script, "20s");
+    let mut e = engine(&m);
+    let s = e.run_once(&SubprocessRunner).unwrap();
+    assert_eq!((s.ok, s.failed), (0, 6));
+    let err: String = e
+        .store
+        .conn()
+        .query_row(
+            "SELECT error FROM runs WHERE status='failed' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        err.contains("reply larger than") && err.contains("cut"),
+        "{err}"
+    );
+}

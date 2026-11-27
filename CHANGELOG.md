@@ -18,7 +18,8 @@ the pre-release most-specific-wins ownership model.
   (`reason` code; recorded against the fingerprint, not retried until inputs or
   version change, `Status::Refused` / `Status::UpstreamRefused`, `refused` outbox
   rows); batch steps (`step.batch`, `StepRunner::run_batch`, `BatchFnRunner`, one
-  call per asset per plan batch, items settled individually); a `same_group` dependency
+  call per asset per plan batch, items settled individually, a retried item in
+  a call of its own, the 1 MiB reply cap counted per item); a `same_group` dependency
   mode with a step-reported `group` (`Store::set_groups`). New nullable columns
   `partitions.refused` and `partitions.group_key` are added to existing databases
   in place.
