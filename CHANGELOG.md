@@ -14,6 +14,14 @@ the pre-release most-specific-wins ownership model.
 
 ### Added
 
+- **`sporewright-reconcile` step outcomes and dependencies**: a `refused` status
+  (`reason` code; recorded against the fingerprint, not retried until inputs or
+  version change, `Status::Refused` / `Status::UpstreamRefused`, `refused` outbox
+  rows); batch steps (`step.batch`, `StepRunner::run_batch`, `BatchFnRunner`, one
+  call per asset per plan batch, items settled individually); a `same_group` dependency
+  mode with a step-reported `group` (`Store::set_groups`). New nullable columns
+  `partitions.refused` and `partitions.group_key` are added to existing databases
+  in place.
 - **`psi` cargo feature** on `sporewright-reconcile` (default on, Linux only): the
   `/proc/pressure` reader. Without it or on other OSes the idle gate uses
   `sporewright::idle::UnknownPressure` (all readings unknown, counted as busy;

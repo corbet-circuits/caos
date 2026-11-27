@@ -32,7 +32,8 @@ error. The scheduler estimates gain and cost itself.
 | `partition` none / static / dynamic / time(daily) | partitions definition |
 | `observes = true` (re-checking is a possible action) | (none; sensors) |
 | `discover = {step}` (a dynamic asset can be asked for new keys) | dynamic partitions sensor |
-| `deps` (`same_key`, `all`, `order_only`) | deps + partition mapping |
+| `deps` (`same_key`, `same_group`, `all`, `order_only`) | deps + partition mapping |
+| `step = { batch = true }` (one call for all items of a plan batch) | a multi-asset op |
 | `[[job]]` + `need = cpu|memory|uplink` | a plain job, started when the machine has idle capacity |
 | `safety_floor` (optional, off by default; a bug guard, not a schedule) | (none) |
 | `[capacity.units_per_day]` (machine-level, not per asset) | (none; a resource pool) |
@@ -46,7 +47,21 @@ cost_units, resource?, new_keys?, cost_secs?, born_at?}`.
 - `status:"ok"`: success. `"gone"`: the item no longer exists in the world; it
   is marked gone (one `gone` outbox row), keeps its row and history, feeds the
   lifetime fit as an observed death, and is never scheduled again (a backfill
-  does not revive it). Any other status (optional `error`) fails.
+  does not revive it). `"refused"` with `reason` (a code matching
+  `[a-z0-9_.:-]{1,64}`; anything else fails): the step declines to build the
+  item for its current inputs. This is no failure and no output: the reason is
+  stored against the fingerprint (one `refused` outbox row), the item is not
+  retried until its fingerprint changes (input or version change) or it is
+  backfilled, and it is not pending. A `same_key`/`same_group` dependent of a
+  refused item is `upstream_refused` (not runnable, not pending); an `all`
+  dependent proceeds, the refused item contributes no hash. Any other status
+  (optional `error`) fails.
+- `group` (optional string): the group the item belongs to. A reported value
+  replaces the stored one, none keeps it; `Store::set_groups` sets groups from
+  the embedding program. A `same_group` dependency (same partition kind only,
+  never the default) fingerprints item `k` with its own upstream item and the
+  aggregate of its whole upstream group; the dependent is blocked while any
+  item of the group is pending. An item without a group is its own group.
 - `resource` names the external resource the `cost_units` were spent against;
   `new_keys` is the answer of a discovery. A missing `output_hash` falls back to
   the hash of `output_uri`. Timeout kills the child.
@@ -56,6 +71,25 @@ cost_units, resource?, new_keys?, cost_secs?, born_at?}`.
   step knows it (a posted date). The lifetime model counts age from it and
   puts the item at risk only from the age it had when first seen (delayed
   entry). Without it, age counts from the first confirmation.
+
+### Batch steps
+
+An asset or job whose `step` sets `batch = true` is called once per plan batch
+with all its planned items (builds and re-checks; a `discover` step cannot be
+a batch step). Items are settled one by one afterwards; other assets keep one
+call per item. One child process per call, under the asset's usual timeout.
+
+stdin: `{asset, action:"build", items:[{partition, inputs_fingerprint,
+attempt}, ...]}`. stdout: `{results:[{partition, status, ...the single-reply
+fields, reason?, group?}, ...], cost_units?, resource?, cost_secs?}`. Each
+result is judged exactly like a single reply. A task missing from `results`
+fails ("missing from batch reply"), a partition listed twice fails, unknown
+partitions are ignored. Call-level `cost_units` are shared evenly (remainder to
+the first item) on top of each item's own, call-level `resource` applies to
+items that state none, call-level `cost_secs` is shared over items that state
+none; otherwise the measured wall time of the call is divided evenly. A timeout,
+a spawn error or an unreadable reply fails every item of the call. In-process,
+implement `StepRunner::run_batch` or use `BatchFnRunner`.
 
 ## Scheduling (pure maths in `sporewright::planner`, index in `src/index.rs`)
 
