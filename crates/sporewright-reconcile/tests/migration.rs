@@ -145,3 +145,36 @@ fn a_milestone_2_database_upgrades_in_place() {
     fill(&Connection::open(&path).unwrap(), true);
     check(&path, true);
 }
+
+#[test]
+fn an_old_database_gains_the_refused_and_group_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("old.db");
+    fill(&Connection::open(&path).unwrap(), true);
+    let mut st = Store::open(&path).unwrap();
+    let rows = st.load_partitions("ads").unwrap();
+    assert!(
+        rows.iter()
+            .all(|r| r.refused.is_none() && r.group_key.is_none())
+    );
+    // The new writes work on the migrated file.
+    let ids = st.begin_runs(&[("ads", "a", 1)], 5).unwrap();
+    assert!(
+        st.commit_refused(ids[0], "ads", "a", "fp2", "reason_x", None, 6)
+            .unwrap()
+    );
+    assert_eq!(
+        st.set_groups("ads", &[("b", "g1"), ("zz", "g2")]).unwrap(),
+        1
+    );
+    let rows = st.load_partitions("ads").unwrap();
+    let a = rows.iter().find(|r| r.key == "a").unwrap();
+    assert_eq!(a.refused.as_deref(), Some("reason_x"));
+    assert!(a.output_hash.is_none());
+    let b = rows.iter().find(|r| r.key == "b").unwrap();
+    assert_eq!(b.group_key.as_deref(), Some("g1"));
+    // Reopening is a no-op.
+    drop(st);
+    let st = Store::open(&path).unwrap();
+    assert_eq!(st.load_partitions("ads").unwrap().len(), 3);
+}
