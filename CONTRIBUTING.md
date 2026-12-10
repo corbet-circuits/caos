@@ -127,12 +127,12 @@ Previously distributed versions remain available under their original grants (se
 
 To keep the project coherently stewarded, external contributors
 retain copyright in their work and grant the rights described in the
-organization-wide [Individual Contributor License Agreement](https://github.com/corbet-foss/.github/blob/cla-v1.0/CLA.md).
+organization-wide [Individual Contributor License Agreement](https://git.corbet.ch/corbet-legal/cla/src/tag/cla-v1.0/CLA.md).
 
 Every external contribution must be submitted through a pull request whose
 description contains this exact affirmation:
 
-> I have read and agree to version 1.0 of the Individual Contributor License Agreement at https://github.com/corbet-foss/.github/blob/cla-v1.0/CLA.md.
+> I have read and agree to version 1.0 of the Individual Contributor License Agreement at https://git.corbet.ch/corbet-legal/cla/src/tag/cla-v1.0/CLA.md.
 
 The checked affirmation and pull-request record form the electronic acceptance
 record. A maintainer must not merge an external contribution without it. Forking
@@ -142,4 +142,4 @@ the repository to prepare a pull request is expected and welcome.
 
 - [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) — community expectations.
 - [`SECURITY.md`](SECURITY.md) — how to report a vulnerability privately.
-- [Individual Contributor License Agreement](https://github.com/corbet-foss/.github/blob/cla-v1.0/CLA.md) — the organization-wide contribution terms.
+- [Individual Contributor License Agreement](https://git.corbet.ch/corbet-legal/cla/src/tag/cla-v1.0/CLA.md) — the organization-wide contribution terms.

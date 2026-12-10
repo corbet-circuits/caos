@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/corbet-foss/sporewright/blob/main/SECURITY.md
+    url: https://git.corbet.ch/corbet-libre/sporewright/src/branch/main/SECURITY.md
     about: Please report security issues privately — do not open a public issue.
   - name: Question / discussion
-    url: https://github.com/corbet-foss/sporewright/discussions
-    about: For usage questions and design discussion.
+    url: https://git.corbet.ch/corbet-libre/sporewright/issues
+    about: For usage questions and design discussion, open an issue on the forge.

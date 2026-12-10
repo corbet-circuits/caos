@@ -1,9 +1,9 @@
-* @corbet-foss/maintainers
+* @julian-corbet
 
-/.github/ @corbet-foss/maintainers
-/Cargo.toml @corbet-foss/maintainers
-/Cargo.lock @corbet-foss/maintainers
-/LICENSE @corbet-foss/maintainers
-/crates/ @corbet-foss/maintainers
-/packages/ @corbet-foss/maintainers
-/tests/ @corbet-foss/maintainers
+/.github/ @julian-corbet
+/Cargo.toml @julian-corbet
+/Cargo.lock @julian-corbet
+/LICENSE @julian-corbet
+/crates/ @julian-corbet
+/packages/ @julian-corbet
+/tests/ @julian-corbet

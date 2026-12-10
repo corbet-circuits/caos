@@ -81,7 +81,7 @@ the TypeScript surface is `packages/sporewright/src/index.ts`.
 
 Contributions are licensed under **LGPL-3.0-only WITH
 LGPL-3.0-linking-exception** (see `LICENSE`, `LICENSE.md`, `NOTICE`). Before a contribution is merged, its author agrees
-to the organization-wide [Individual Contributor License Agreement](https://github.com/corbet-foss/.github/blob/cla-v1.0/CLA.md);
+to the organization-wide [Individual Contributor License Agreement](https://git.corbet.ch/corbet-legal/cla/src/tag/cla-v1.0/CLA.md);
 authors retain copyright in their work.
 
 ## Reporting

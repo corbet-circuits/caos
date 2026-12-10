@@ -4,7 +4,6 @@
 
 # sporewright
 
-[![crates.io](https://img.shields.io/crates/v/sporewright.svg)](https://crates.io/crates/sporewright) [![Rust API](https://docs.rs/sporewright/badge.svg)](https://docs.rs/sporewright)
 [![License: LGPL-3.0-only WITH exception](https://img.shields.io/badge/license-LGPL--3.0--only-blue.svg)](LICENSE.md)
 [![Docs](https://img.shields.io/badge/docs-the%20model-brightgreen.svg)](docs/MODEL.md)
 [![Cores](https://img.shields.io/badge/cores-Rust%20%2B%20TypeScript-orange.svg)](#quickstart)
@@ -116,7 +115,7 @@ redistribute Sporewright under the LGPL with a static/dynamic linking exception
 modifications stay LGPL). See `LICENSE`, `LICENSES/` and `NOTICE`.
 
 Contributions are welcome. Fork Sporewright, send a focused pull request, and
-agree to the organization-wide [Individual Contributor License Agreement](https://github.com/corbet-foss/.github/blob/cla-v1.0/CLA.md).
+agree to the organization-wide [Individual Contributor License Agreement](https://git.corbet.ch/corbet-legal/cla/src/tag/cla-v1.0/CLA.md).
 Contributors retain copyright and grant the project the rights needed to license
 accepted contributions coherently. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the equivalence and verification rules.
