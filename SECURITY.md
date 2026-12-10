@@ -6,7 +6,7 @@ take security reports seriously and appreciate responsible disclosure.
 
 ## Supported versions
 
-sporewright is pre-1.0 (`0.1.0`). Until a stable `1.0` release, only the latest
+sporewright is pre-1.0 (`0.3.0`). Until a stable `1.0` release, only the latest
 published version receives security fixes. Once `1.0` ships, this table will be
 updated to reflect the supported release line(s).
 
