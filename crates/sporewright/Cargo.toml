@@ -16,7 +16,7 @@ keywords = ["router", "llm", "failover", "orchestrator", "routing"]
 categories = ["algorithms", "network-programming"]
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -24,4 +24,4 @@ serde_json = "1"
 # Integration tests (tests/*.rs) link only against the crate's public API plus its
 # dev-deps — NOT its normal deps — so a vector test that decodes a `{b64}` document
 # seed needs base64 declared here as well.
-base64 = "0.22"
+base64 = "0.23"
