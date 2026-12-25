@@ -20,6 +20,14 @@ cache_env = ["BUN_INSTALL"]
 kind = "cargo"
 actions = ["fmt"]
 
+# The job's persistent environment, set up by ccid: moon and proto (always), bun and the shared stable toolchain. Bun's cache
+# stays in the repository's state. Two runs of this repository run at the same time.
+[runtime]
+tools = ["bun"]
+state_env = { BUN_INSTALL = "bun" }
+
+[toolchain]
+
 [render]
 render_schema = 2
 [jobs.verify]
@@ -27,4 +35,4 @@ scheduler = "forgejo"
 runs_on = "linux"
 checks = ["rust", "typescript", "router"]
 workflow = "ci"
-command = ["bash", ".ci/run-cached.sh"]
+command = ["ccid:run-declared-checks"]
